@@ -340,3 +340,100 @@ class CheckerTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ------------------------------------------------------------ банер ДТЕК (пробний режим)
+
+NORMAL = ("Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. "
+          "Будь ласка, розумно споживайте електроенергію — це допоможе зменшити навантаження на мережу "
+          "та уникнути екстрених відключень.")
+NORMAL2 = ("Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. "
+           "Індивідуальні графіки за адресою доступні на сайті.")
+EMERG = ("Шановні клієнти! За наказом НЕК Укренерго введені екстрені відключення електроенергії. Графіки "
+         "відключень при цьому не діють. Будь ласка, розумно споживайте електроенергію, якщо вона у вас "
+         "наразі є, щоб допомогти стабілізувати систему.")
+ACCID = ("Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. "
+         "Через аварію в мережі знеструмлені частково Солом'янський, Оболонський райони. Тут графіки не діють.")
+ATTACK = ("Шановні клієнти! Через масовану атаку без світла залишилася частина мешканців Печерського "
+          "району. В інших районах столиці діють екстрені відключення через пошкодження обладнання.")
+
+
+class BannerTest(unittest.TestCase):
+    ADMIN = "42"  # як у секреті ADMIN_CHAT_ID
+    # спільне оточення з CheckerTest, але без його тестів
+    tearDown, add, run_at, texts = CheckerTest.tearDown, CheckerTest.add, CheckerTest.run_at, CheckerTest.texts
+
+    def setUp(self):
+        CheckerTest.setUp(self)
+        self.patches["ADMIN_ID"] = check.ADMIN_ID
+        check.ADMIN_ID = self.ADMIN
+        self.add(self.ADMIN)   # адмін — теж користувач (для «Зараз за графіком»)
+        self.add(1)
+
+    def test_classify(self):
+        self.assertEqual(check.classify_banner(NORMAL), "normal")
+        self.assertEqual(check.classify_banner(NORMAL2), "normal")
+        self.assertEqual(check.classify_banner(EMERG), "emergency")
+        self.assertEqual(check.classify_banner(ATTACK), "emergency")
+        self.assertEqual(check.classify_banner(ACCID), "accident")
+        self.assertEqual(check.classify_banner("Шановні клієнти! Щось зовсім нове."), "unknown")
+
+    def test_first_run_silent_then_emergency_and_back(self):
+        self.banner = NORMAL
+        self.run_at(9, 0)
+        self.assertEqual(self.texts(self.ADMIN), [])        # перший запуск — лише запам'ятовує
+        self.banner = NORMAL2
+        self.assertEqual(self.run_at(9, 10), [])            # звичайний → звичайний
+        self.banner = EMERG
+        self.run_at(9, 20)
+        t = self.texts(self.ADMIN)
+        self.assertEqual(len(t), 1)
+        self.assertIn("🧪 Пробний режим", t[0])
+        self.assertIn("🚨 Екстрені відключення по Києву", t[0])
+        self.assertIn("ДТЕК: «За наказом НЕК Укренерго введені екстрені відключення електроенергії. "
+                      "Графіки відключень при цьому не діють.»", t[0])
+        self.assertEqual(self.texts(1), [])                 # користувачам нічого
+        self.assertEqual(self.run_at(9, 30), [])            # той самий банер — без повторів
+        self.banner = NORMAL
+        self.run_at(9, 40)
+        self.assertIn("✅ Графіки знову діють", self.texts(self.ADMIN)[0])
+        self.assertIn("Екстрені відключення скасовано. Зараз за графіком: 🟢 світло є до 13:00.",
+                      self.texts(self.ADMIN)[0])
+
+    def test_accident_and_end(self):
+        self.banner = NORMAL
+        self.run_at(14, 0)
+        self.banner = ACCID
+        self.run_at(14, 10)
+        self.assertIn("⚠️ Аварія в мережі", self.texts(self.ADMIN)[0])
+        self.assertIn("Тут графіки не діють.»", self.texts(self.ADMIN)[0])
+        self.banner = NORMAL2
+        self.run_at(14, 20)
+        self.assertIn("✅ Аварію в мережі завершено", self.texts(self.ADMIN)[0])
+        self.assertIn("Зараз за графіком: 🔴 світла немає до 18:00.", self.texts(self.ADMIN)[0])
+
+    def test_unknown_only_admin_mode_kept(self):
+        self.banner = EMERG
+        self.run_at(9, 0)
+        self.banner = "Шановні клієнти! Щось зовсім нове."
+        self.run_at(9, 10)
+        self.assertIn("не розпізнав тип", self.texts(self.ADMIN)[0])
+        self.assertNotIn("Пробний режим", self.texts(self.ADMIN)[0])
+        self.banner = NORMAL
+        self.run_at(9, 20)
+        self.assertIn("Екстрені відключення скасовано", self.texts(self.ADMIN)[0])  # режим екстрених зберігся
+
+    def test_night_silent(self):
+        self.banner = NORMAL
+        self.run_at(2, 0)
+        self.banner = EMERG
+        self.run_at(2, 10)
+        self.assertTrue(self.sent[-1]["silent"])
+
+    def test_now_status(self):
+        days = {DAY.date().isoformat(): TODAY}
+        at = lambda h, m: DAY + timedelta(hours=h, minutes=m)
+        self.assertEqual(check.now_status(days, at(22, 10)), "🔴 світла немає до кінця доби")
+        days[(DAY + timedelta(days=1)).date().isoformat()] = ["no"] * 2 + ["yes"] * 22
+        self.assertEqual(check.now_status(days, at(22, 10)), "🔴 світла немає до 02:00 завтра")
+        self.assertEqual(check.now_status(days, at(19, 0)), "🟢 світло є до 22:00")

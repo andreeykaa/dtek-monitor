@@ -32,6 +32,7 @@ CF_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", "")
 CF_ACCOUNT = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 HC_URL = os.environ.get("HEALTHCHECK_URL", "").strip()
+ADMIN_ID = os.environ.get("ADMIN_CHAT_ID", "").strip()
 
 BTN_WARN_ON = "⏰ Попереджати про світло"
 BTN_WARN_OFF = "🔕 Не попереджати про світло"
@@ -564,6 +565,100 @@ def observe(db, users, houses_by_street, banner, now):
 
 # ============================================================ основне
 
+# ============================================================ банер ДТЕК (екстрені / аварії по місту)
+
+BANNER_TRIAL = True  # пробний режим: повідомлення бачить лише адмін, користувачам нічого не надсилається
+BANNER_MODE_LABEL = {"normal": "звичайний", "emergency": "екстрені", "accident": "аварія", "unknown": "невідомий"}
+
+
+def classify_banner(text: str) -> str:
+    t = re.sub(r"\s+", " ", (text or "").lower())
+    if re.search(r"(введен[іо]|діють|запроваджен[іо])\s+екстрені відключення", t):
+        return "emergency"
+    if ("знеструмлен" in t or "без світла залиш" in t) and "не діють" in t:
+        return "accident"
+    if "діють стабілізаційні" in t and "не діють" not in t:
+        return "normal"
+    return "unknown"
+
+
+def banner_quote(text: str) -> str:
+    """Суть оголошення: без «Шановні клієнти!» і кінцевого «Будь ласка, …»."""
+    t = re.sub(r"\s+", " ", text or "").strip()
+    t = re.sub(r"^Шановні клієнти!\s*", "", t)
+    t = re.sub(r"\s*Будь ласка,.*$", "", t)
+    return t.strip()
+
+
+def now_status(days, now):
+    """Стан за графіком зараз: «🟢 світло є до 17:30» / «🔴 світла немає до 21:00» або None."""
+    today = now.date()
+    d0, d1 = today.isoformat(), (today + timedelta(days=1)).isoformat()
+    if d0 not in days:
+        return None
+    h = halves_of(days[d0]) + (halves_of(days[d1]) if d1 in days else "")
+    k = now.hour * 2 + (now.minute >= 30)
+    ch = h[k]
+    what = {"+": "🟢 світло є", "-": "🔴 світла немає", "?": "🟡 можливе відключення"}.get(ch)
+    if not what:
+        return None
+    j = k
+    while j < len(h) and h[j] == ch:
+        j += 1
+    if j >= len(h):
+        return f"{what} до кінця " + ("завтрашньої доби" if len(h) > 48 else "доби")
+    if j == 48:
+        return f"{what} до 24:00"
+    return f"{what} до {hm(j % 48)}" + (" завтра" if j > 48 else "")
+
+
+def banner_messages(prev_mode, mode, text, status):
+    """-> [(кому: 'all'|'admin', html)]"""
+    q = html.escape(banner_quote(text))
+    st = f"Зараз за графіком: {status}." if status else ""
+    if mode == "unknown":
+        return [("admin", f"❓ ДТЕК змінив банер на сайті, і я не розпізнав тип:\n\n«{html.escape(text)}»\n\n"
+                          "Користувачам нічого не надіслано.")]
+    if mode == "emergency" and prev_mode != "emergency":
+        return [("all", f"🚨 <b>Екстрені відключення по Києву</b>\n\nДТЕК: «{q}»\n\n"
+                        "Попередження за графіком на цей час вимкнено. Повідомлю, коли графіки знову діятимуть.")]
+    if mode == "accident":
+        return [("all", f"⚠️ <b>Аварія в мережі</b>\n\nДТЕК: «{q}»")]
+    if mode == "normal" and prev_mode == "emergency":
+        return [("all", "✅ <b>Графіки знову діють</b>\n\nЕкстрені відключення скасовано." + (f" {st}" if st else ""))]
+    if mode == "normal" and prev_mode == "accident":
+        return [("all", "✅ <b>Аварію в мережі завершено</b>\n\nУ районах, де графіки не діяли, вони знову діють."
+                        + (f" {st}" if st else ""))]
+    return []
+
+
+def banner_watch(db, banner, admin_days, now, quiet):
+    if not banner:
+        return
+    mode = classify_banner(banner)
+    log(f"Банер: {BANNER_MODE_LABEL[mode]}")
+    row = db.q("SELECT value FROM meta WHERE key = 'banner_mode'")
+    prev = json.loads(row[0]["value"]) if row else None
+    if prev and prev.get("text") == banner:
+        return
+    new_mode = prev["mode"] if (mode == "unknown" and prev) else mode
+    db.q("INSERT INTO meta (key, value) VALUES ('banner_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+         json.dumps({"mode": new_mode, "text": banner, "at": now.isoformat(timespec="seconds")}, ensure_ascii=False))
+    if not prev:
+        return  # перший запуск — лише запам'ятовуємо
+    msgs = banner_messages(prev["mode"], mode, banner, now_status(admin_days, now) if admin_days else None)
+    if not msgs:
+        return
+    if not ADMIN_ID:
+        log("Банер: ADMIN_CHAT_ID не задано — пробні повідомлення не надіслано")
+        return
+    for to, text in msgs:
+        if to == "all" and BANNER_TRIAL:
+            text = "🧪 <i>Пробний режим — так побачили б усі користувачі:</i>\n\n" + text
+        st = tg_send(ADMIN_ID, text, silent=quiet)
+        log(f"Банер: повідомлення адміну ({BANNER_MODE_LABEL[mode]}) — {st}")
+
+
 def main() -> int:
     missing = [n for n, v in (("CLOUDFLARE_API_TOKEN", CF_TOKEN), ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
                               ("TELEGRAM_BOT_TOKEN", TG_TOKEN)) if not v]
@@ -749,6 +844,13 @@ def main() -> int:
             observe(db, users, houses_by_street, site.get("banner"), now)
         except Exception as e:  # спостереження ніколи не має ламати основну перевірку
             log(f"Спостереження: помилка {type(e).__name__}: {e}")
+
+    try:
+        adm = next((x for x in users if str(x["chat_id"]) == ADMIN_ID and x["state"] == "active"), None)
+        adm_days = (updates.get(adm["chat_id"]) or adm)["last_days"] if adm else None
+        banner_watch(db, site.get("banner"), json.loads(adm_days) if adm_days else None, now, quiet)
+    except Exception as e:  # банер ніколи не має ламати основну перевірку
+        log(f"Банер: помилка {type(e).__name__}: {e}")
 
     if query:
         db.q("INSERT INTO meta (key, value) SELECT 'street:' || j.value, ? FROM json_each(?) AS j WHERE true "
