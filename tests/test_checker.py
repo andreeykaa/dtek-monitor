@@ -455,3 +455,23 @@ class BannerTest(unittest.TestCase):
         self.run_at(9, 10)
         self.assertIn("🚨", self.texts(self.ADMIN)[0])
         self.assertEqual(self.run_at(9, 20), [])  # далі без повторів
+
+    def test_title_follows_dtek_wording(self):
+        self.assertEqual(check.outage_kind(EMERG), "екстрені")
+        self.assertEqual(check.outage_kind(ATTACK2), "аварійні")
+        self.assertEqual(check.outage_kind(ATTACK), "екстрені")
+        self.banner = NORMAL
+        self.run_at(19, 0)
+        self.banner = ATTACK2
+        self.run_at(19, 10)
+        self.assertIn("🚨 Аварійні відключення по Києву", self.texts(self.ADMIN)[0])
+        self.banner = NORMAL
+        self.run_at(19, 20)
+        self.assertIn("Графіки знову діють\n\nАварійні відключення завершено. Зараз за графіком: 🟢 світло є до 22:00.",
+                      self.texts(self.ADMIN)[0])
+
+    def test_neutral_title(self):
+        t = check.banner_messages("normal", "emergency", "Шановні клієнти! Графіки відключень сьогодні не діють.", None)
+        self.assertIn("🚨 Графіки відключень не діють", t[0][1])
+        end = check.banner_messages("emergency", "normal", NORMAL, None, None)
+        self.assertEqual(plain(end[0][1]), "✅ Графіки знову діють")
