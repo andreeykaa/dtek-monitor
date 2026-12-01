@@ -358,6 +358,11 @@ ATTACK = ("Шановні клієнти! Через масовану атаку
           "району. В інших районах столиці діють екстрені відключення через пошкодження обладнання.")
 
 
+ATTACK2 = ("Шановні клієнти! Через атаку на енергообʼєкти в столиці зафіксовано аварійні відключення світла, "
+           "через це стабілізаційні графіки не діють. Енергетики вже працюють, щоб якомога швидше покращити "
+           "ситуацію і повернути світло.")
+
+
 class BannerTest(unittest.TestCase):
     ADMIN = "42"  # як у секреті ADMIN_CHAT_ID
     # спільне оточення з CheckerTest, але без його тестів
@@ -377,6 +382,7 @@ class BannerTest(unittest.TestCase):
         self.assertEqual(check.classify_banner(ATTACK), "emergency")
         self.assertEqual(check.classify_banner(ACCID), "accident")
         self.assertEqual(check.classify_banner("Шановні клієнти! Щось зовсім нове."), "unknown")
+        self.assertEqual(check.classify_banner(ATTACK2), "emergency")
 
     def test_first_run_silent_then_emergency_and_back(self):
         self.banner = NORMAL
@@ -437,3 +443,15 @@ class BannerTest(unittest.TestCase):
         days[(DAY + timedelta(days=1)).date().isoformat()] = ["no"] * 2 + ["yes"] * 22
         self.assertEqual(check.now_status(days, at(22, 10)), "🔴 світла немає до 02:00 завтра")
         self.assertEqual(check.now_status(days, at(19, 0)), "🟢 світло є до 22:00")
+
+    def test_reclassify_after_rule_change(self):
+        self.banner = NORMAL
+        self.run_at(9, 0)
+        self.banner = ATTACK2
+        # стан, який лишила стара версія правил: текст нерозпізнаний, режим звичайний, без поля cls
+        self.con.execute("UPDATE meta SET value = ? WHERE key = 'banner_mode'",
+                         (json.dumps({"mode": "normal", "text": ATTACK2}),))
+        self.con.commit()
+        self.run_at(9, 10)
+        self.assertIn("🚨", self.texts(self.ADMIN)[0])
+        self.assertEqual(self.run_at(9, 20), [])  # далі без повторів
