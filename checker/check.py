@@ -573,11 +573,15 @@ BANNER_MODE_LABEL = {"normal": "звичайний", "emergency": "екстре�
 
 def classify_banner(text: str) -> str:
     t = re.sub(r"\s+", " ", (text or "").lower())
+    # розпізнаємо за наслідком для людей: діє графік чи ні, по всьому місту чи в окремих районах
     if re.search(r"(введен[іо]|діють|запроваджен[іо])\s+екстрені відключення", t):
         return "emergency"
-    if ("знеструмлен" in t or "без світла залиш" in t) and "не діють" in t:
+    districts = "район" in t
+    if districts and ("не діють" in t or "знеструмлен" in t or "без світла залиш" in t):
         return "accident"
-    if "діють стабілізаційні" in t and "не діють" not in t:
+    if "не діють" in t:
+        return "emergency"  # графіки не діють, районів не названо — по всьому місту
+    if "діють стабілізаційні" in t:
         return "normal"
     return "unknown"
 
@@ -639,11 +643,15 @@ def banner_watch(db, banner, admin_days, now, quiet):
     log(f"Банер: {BANNER_MODE_LABEL[mode]}")
     row = db.q("SELECT value FROM meta WHERE key = 'banner_mode'")
     prev = json.loads(row[0]["value"]) if row else None
-    if prev and prev.get("text") == banner:
+    # той самий текст пропускаємо, якщо правила його розпізнають так само, як минулого разу
+    if prev and prev.get("text") == banner and prev.get("cls") == mode:
         return
     new_mode = prev["mode"] if (mode == "unknown" and prev) else mode
     db.q("INSERT INTO meta (key, value) VALUES ('banner_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-         json.dumps({"mode": new_mode, "text": banner, "at": now.isoformat(timespec="seconds")}, ensure_ascii=False))
+         json.dumps({"mode": new_mode, "cls": mode, "text": banner, "at": now.isoformat(timespec="seconds")},
+                    ensure_ascii=False))
+    if prev and prev.get("text") == banner and mode == "unknown":
+        return  # нерозпізнаний текст, про який уже повідомили
     if not prev:
         return  # перший запуск — лише запам'ятовуємо
     msgs = banner_messages(prev["mode"], mode, banner, now_status(admin_days, now) if admin_days else None)
