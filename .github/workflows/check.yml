@@ -65,3 +65,5 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           HEALTHCHECK_URL: ${{ secrets.HEALTHCHECK_URL }}
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
+          # пауза: "1" — сайт ДТЕК не читати, лише розсилка адміна (/broadcast); "0" — звичайна робота
+          PAUSE_SITE: "1"

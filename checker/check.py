@@ -33,6 +33,8 @@ CF_ACCOUNT = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 HC_URL = os.environ.get("HEALTHCHECK_URL", "").strip()
 ADMIN_ID = os.environ.get("ADMIN_CHAT_ID", "").strip()
+# PAUSE_SITE=1 (задається в check.yml): сайт ДТЕК не читати, лише розсилати повідомлення адміна (/broadcast)
+PAUSED = os.environ.get("PAUSE_SITE", "").strip() == "1"
 
 BTN_WARN_ON = "⏰ Попереджати про світло"
 BTN_WARN_OFF = "🔕 Не попереджати про світло"
@@ -687,6 +689,25 @@ def banner_watch(db, banner, admin_days, now, quiet):
         log(f"Банер: повідомлення адміну ({BANNER_MODE_LABEL[mode]}) — {st}")
 
 
+def broadcast_only(db, users) -> None:
+    """Режим паузи: лише повідомлення адміна всім активним, без звернення до сайту ДТЕК."""
+    rows = db.q("SELECT value FROM meta WHERE key = 'broadcast'")
+    if not rows:
+        return
+    broadcast = json.loads(rows[0]["value"])
+    active = [u for u in users if u["state"] == "active"]
+    results = send_all({u["chat_id"]: [(broadcast["html"], main_keyboard(u["warn"] == 1))] for u in active})
+    db.q("DELETE FROM meta WHERE key = 'broadcast'")
+    for cid, st in results.items():
+        if st == "blocked":
+            db.q("UPDATE users SET state = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE chat_id = ?", cid)
+    ok_n = sum(st == "ok" for st in results.values())
+    fail_n = len(active) - ok_n
+    tg_send(broadcast["admin"], f"✅ Розсилку надіслано: {ok_n} з {len(active)}"
+            + (f" (не доставлено: {fail_n})" if fail_n else ""))
+    log(f"Розсилка адміна: {ok_n}/{len(active)}")
+
+
 def main() -> int:
     missing = [n for n, v in (("CLOUDFLARE_API_TOKEN", CF_TOKEN), ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
                               ("TELEGRAM_BOT_TOKEN", TG_TOKEN)) if not v]
@@ -699,6 +720,10 @@ def main() -> int:
     users = db.q("SELECT chat_id, state, street, house, grp, last_days, last_text, warn, warned FROM users "
                  "WHERE state IN ('active', 'pending') AND street IS NOT NULL AND house IS NOT NULL")
     pending = [u for u in users if u["state"] == "pending"]
+    if PAUSED:
+        log("Перевірку графіків призупинено (PAUSE_SITE=1) — сайт ДТЕК не читаю, лише розсилка адміна")
+        broadcast_only(db, users)
+        return 0
 
     # Які вулиці питати в ДТЕК: нові адреси + кілька найдавніше перевірених (раптом змінилась група).
     # Для решти активних беремо збережену групу — графік усіх груп і так є на сторінці.
@@ -911,5 +936,6 @@ if __name__ == "__main__":
     except Exception as e:
         hc_ping("/log", f"{type(e).__name__}: {e}")
         raise
-    hc_ping("" if code == 0 else "/log")
+    if not PAUSED:  # на паузі «сторожа» не відмічаємо — перевірок графіка насправді немає
+        hc_ping("" if code == 0 else "/log")
     sys.exit(code)
