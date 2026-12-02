@@ -475,3 +475,31 @@ class BannerTest(unittest.TestCase):
         self.assertIn("🚨 Графіки відключень не діють", t[0][1])
         end = check.banner_messages("emergency", "normal", NORMAL, None, None)
         self.assertEqual(plain(end[0][1]), "✅ Графіки знову діють")
+
+
+class PauseTest(unittest.TestCase):
+    tearDown, add, texts = CheckerTest.tearDown, CheckerTest.add, CheckerTest.texts
+
+    def setUp(self):
+        CheckerTest.setUp(self)
+        self.patches["PAUSED"] = check.PAUSED
+        check.PAUSED = True
+        check.fetch_site = lambda streets: self.fail("на паузі сайт ДТЕК не читаємо")
+
+    def test_pause_only_broadcast(self):
+        self.add(1)
+        self.add(2, state="pending")
+        self.add(3)
+        self.fail_for[3] = "blocked"
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)",
+                         (json.dumps({"html": "⚠️ Бот тимчасово не працює", "admin": 99}),))
+        self.con.commit()
+        self.assertEqual(check.main(), 0)
+        self.assertEqual(self.texts(1), ["⚠️ Бот тимчасово не працює"])
+        self.assertEqual(self.texts(2), [])                       # нові адреси не обробляємо
+        self.assertIn("Розсилку надіслано: 1 з 2", self.texts(99)[0])
+        self.assertEqual(self.con.execute("SELECT state FROM users WHERE chat_id = 3").fetchone()[0], "stopped")
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'broadcast'").fetchone()[0], 0)
+        self.sent.clear()
+        self.assertEqual(check.main(), 0)                         # без розсилки — нічого не надсилає
+        self.assertEqual(self.sent, [])
