@@ -286,7 +286,7 @@ describe("адмін: /broadcast і /stats", () => {
     assert.match(t, /Реєструються: 2 · покинули реєстрацію: 1/);
     assert.match(t, /Не знайдено вулицю за 7 днів: 2/);
     assert.match(t, /Відписані: 1/);
-    assert.match(t, /33 — 2/);
+    assert.doesNotMatch(t, /Групи/);
   });
 });
 
