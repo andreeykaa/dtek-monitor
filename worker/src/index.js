@@ -535,12 +535,6 @@ async function onStats(env, chatId) {
   const warnOn = (await one("SELECT count(*) AS n FROM users WHERE state = 'active' AND warn = 1")).n;
   const new7 = (await one("SELECT count(*) AS n FROM users WHERE created_at >= datetime('now', '-7 days')")).n;
   const streets = (await one("SELECT count(DISTINCT street) AS n FROM users WHERE state = 'active'")).n;
-  const groups = (
-    await env.DB.prepare(
-      "SELECT grp, count(*) AS n FROM users WHERE state = 'active' AND grp IS NOT NULL AND grp != '' " +
-        "GROUP BY grp ORDER BY n DESC LIMIT 5"
-    ).all()
-  ).results;
   const lines = [
     "📊 <b>Статистика</b>",
     `👥 Усього: ${total}`,
@@ -551,7 +545,6 @@ async function onStats(env, chatId) {
     `🆕 Нові за 7 днів: ${new7}`,
     `📍 Різних вулиць: ${streets}`,
   ];
-  if (groups.length) lines.push(`Групи: ${groups.map((g) => `${esc(groupLabel(g.grp))} — ${g.n}`).join(", ")}`);
   return send(env, chatId, lines.join("\n"));
 }
 
