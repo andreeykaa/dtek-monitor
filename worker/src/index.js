@@ -801,10 +801,110 @@ async function onSchedule(env) {
   await setMeta(env, "dispatch_fail", JSON.stringify(cur));
 }
 
+// ---------------------------------------------------------------- Світлобот (пробний режим, лише адміну)
+// Публічний канал Світлобота сусідньої адреси: читаємо сторінку t.me/s/… і повідомляємо адміну про зміни.
+
+const SVITLO = { channel: "svitlobot_Holosiivska4", label: "Голосіївська, 4" };
+export const SVITLO_CRON = "*/2 * * * *";
+
+// -> останні події [{id, on, minute, date, dur}] (за порядком на сторінці)
+export function parseSvitlo(html) {
+  const events = [];
+  for (const chunk of html.split('class="tgme_widget_message_wrap').slice(1)) {
+    const id = (chunk.match(/data-post="[^"/]+\/(\d+)"/) || [])[1];
+    const dt = (chunk.match(/<time[^>]*datetime="([^"]+)"/) || [])[1];
+    const text = chunk.replace(/<br\s*\/?>/g, "\n").replace(/<[^>]+>/g, "").replace(/&#39;|&apos;/g, "'");
+    const m = text.match(/(🔴|🟢)\s*(\d{1,2}):(\d{2})\s*Світло\s+(зникло|з['’ʼ]явилося)/);
+    if (!id || !dt || !m) continue;
+    const post = kyivNow(new Date(dt));
+    let minute = Number(m[2]) * 60 + Number(m[3]);
+    let date = post.date;
+    if (minute > post.minute + 5) {
+      // подія до півночі, а пост — після
+      const d = new Date(`${date}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() - 1);
+      date = d.toISOString().slice(0, 10);
+    }
+    const dm = text.match(/було\s+(?:(\d+)\s*год)?\s*(?:(\d+)\s*хв)?/);
+    const dur = dm && (dm[1] || dm[2]) ? Number(dm[1] || 0) * 60 + Number(dm[2] || 0) : null;
+    events.push({ id: Number(id), on: m[1] === "🟢", minute, date, dur });
+  }
+  return events;
+}
+
+const hmMin = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+
+// Що казав графік у момент події: {kind: '-'|'?'|'+', from, to} (слоти від півночі дня події)
+export function scheduleAt(lastDaysJson, date, minute) {
+  const days = JSON.parse(lastDaysJson || "{}");
+  if (!days[date]) return null;
+  const tomorrow = days[nextDate(date)];
+  const h = halvesOf(days[date]) + (tomorrow ? halvesOf(tomorrow) : "");
+  let slot = Math.floor(minute / 30);
+  if (h[slot] === "+" && h[slot + 1] && h[slot + 1] !== "+" && minute % 30 >= 20) slot++; // за кілька хв до початку
+  const kind = h[slot];
+  let a = slot, b = slot;
+  while (a > 0 && h[a - 1] === kind) a--;
+  while (b < h.length && h[b] === kind) b++;
+  return { kind, from: a, to: b };
+}
+
+export function svitloText(ev, sched, offSched) {
+  const head = `🧪 <i>Пробний режим — Світлобот (${SVITLO.label}):</i>\n\n`;
+  if (!ev.on) {
+    let line = "";
+    if (sched?.kind === "-") line = `За графіком: відключення ${range(sched.from, sched.to)}`;
+    else if (sched?.kind === "?") line = `За графіком: можливе відключення ${range(sched.from, sched.to)}`;
+    else if (sched?.kind === "+") line = `За графіком світло мало бути до ${untilTime(sched.to)}`;
+    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)}</b>` + (line ? `\n${line}` : "");
+  }
+  const parts = [];
+  if (ev.dur != null) parts.push(`Не було ${fmtLeft(ev.dur)}`);
+  if (offSched?.kind === "-" || offSched?.kind === "?") parts.push(`за графіком відключення до ${untilTime(offSched.to)}`);
+  else if (offSched?.kind === "+") parts.push("за графіком відключення не було");
+  return head + `🟢 <b>Світло з'явилося о ${hmMin(ev.minute)}</b>` + (parts.length ? `\n${parts.join(" · ")}` : "");
+}
+
+async function onSvitlo(env) {
+  if (!env.ADMIN_CHAT_ID) return;
+  const prev = JSON.parse((await getMeta(env, "svitlo")) || "null");
+  let events = [];
+  try {
+    const r = await fetch(`https://t.me/s/${SVITLO.channel}`, { headers: { "User-Agent": "dtek-monitor-bot" } });
+    if (r.ok) events = parseSvitlo(await r.text());
+    else console.error("svitlo:", r.status);
+  } catch (e) {
+    console.error("svitlo:", String(e));
+  }
+  if (!events.length) {
+    // раз на добу кажемо адміну, що канал не читається
+    const today = kyivNow().date;
+    if ((await getMeta(env, "svitlo_err")) !== today) {
+      await setMeta(env, "svitlo_err", today);
+      await send(env, env.ADMIN_CHAT_ID, `⚠️ Не вдається прочитати канал Світлобота (${SVITLO.label}). Пробні повідомлення поки не надходять.`);
+    }
+    return;
+  }
+  const last = events[events.length - 1];
+  if (prev && prev.id === last.id) return;
+  const admin = await env.DB.prepare("SELECT last_days FROM users WHERE chat_id = ?").bind(env.ADMIN_CHAT_ID).first();
+  const sched = scheduleAt(admin?.last_days, last.date, last.minute);
+  await setMeta(env, "svitlo", JSON.stringify({ id: last.id, on: last.on, offSched: last.on ? null : sched }));
+  if (!prev) return; // перший запуск — лише запам'ятовуємо
+  if (prev.on === last.on) return; // той самий стан (повтор поста)
+  const { minute } = kyivNow();
+  const quiet = minute < 7 * 60;
+  await send(env, env.ADMIN_CHAT_ID, svitloText(last, sched, prev.offSched), quiet ? { disable_notification: true } : {});
+}
+
 // ---------------------------------------------------------------- entry
 
 export default {
   async scheduled(event, env, ctx) {
+    if (event?.cron === SVITLO_CRON) {
+      ctx.waitUntil(onSvitlo(env).catch((e) => console.error("svitlo error:", e?.stack || e)));
+      return;
+    }
     ctx.waitUntil(onSchedule(env).catch((e) => console.error("schedule error:", e?.stack || e)));
   },
 

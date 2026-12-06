@@ -5,7 +5,7 @@ workers_dev = true
 
 # Як часто перевіряти графік (Cloudflare запускає перевірку на GitHub)
 [triggers]
-crons = ["*/10 * * * *"]
+crons = ["*/10 * * * *", "*/2 * * * *"]   # */2 — канал Світлобота (пробний режим)
 
 [[d1_databases]]
 binding = "DB"

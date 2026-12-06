@@ -6,7 +6,7 @@ import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow } from "../worker/src/index.js";
+import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow, parseSvitlo, scheduleAt, svitloText, SVITLO_CRON } from "../worker/src/index.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
 const ADMIN = 42;
@@ -458,5 +458,78 @@ describe("«Коли світло?»", () => {
     db.prepare("INSERT INTO users (chat_id, state) VALUES (2, 'awaiting_street')").run();
     await msg(2, "/light");
     assert.match(last().text, /Спершу вкажіть адресу/);
+  });
+});
+
+describe("Світлобот (пробний режим)", () => {
+  const post = (id, iso, line1, line2) =>
+    `<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message" data-post="svitlobot_Holosiivska4/${id}">` +
+    `<div class="tgme_widget_message_text js-message_text" dir="auto">${line1}<br/>${line2}<br/>📅 Очікуємо за розкладом о 23:30</div>` +
+    `<a class="tgme_widget_message_date"><time datetime="${iso}" class="time">x</time></a></div></div>`;
+  const OFF = post(254, "2026-12-06T14:38:00+00:00", "🔴 16:34 Світло зникло", "🕓 Воно було 17год 41хв");
+  const ON = post(255, "2026-12-06T18:41:00+00:00", "🟢 20:41 Світло з&#39;явилося", "🕓 Його не було 4год 6хв");
+  let page;
+  const svitlo = async () => {
+    const waits = [];
+    await worker.scheduled({ cron: SVITLO_CRON }, env(), { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+  };
+  beforeEach(() => {
+    const tg = globalThis.fetch;
+    globalThis.fetch = async (url, init) =>
+      url.startsWith("https://t.me/s/") ? new Response(page, { status: page ? 200 : 500 }) : tg(url, init);
+    // графік адміна на 06.12: відключення 16:30–20:30
+    const hours = Array.from({ length: 24 }, (_, i) => (i >= 17 && i < 20 ? "no" : "yes"));
+    hours[16] = "second";
+    hours[20] = "first";
+    db.prepare("INSERT INTO users (chat_id, state, last_days) VALUES (?, 'active', ?)").run(
+      ADMIN, JSON.stringify({ "2026-12-06": hours })
+    );
+  });
+
+  test("розбір сторінки каналу", () => {
+    const ev = parseSvitlo(OFF + ON);
+    assert.deepEqual(ev.map((e) => [e.id, e.on, e.minute, e.date, e.dur]), [
+      [254, false, 16 * 60 + 34, "2026-12-06", 17 * 60 + 41],
+      [255, true, 20 * 60 + 41, "2026-12-06", 4 * 60 + 6],
+    ]);
+  });
+
+  test("перший запуск мовчить, далі — зникло / з'явилося з графіком, лише адміну", async () => {
+    page = ON;
+    await svitlo();
+    assert.equal(sent.length, 0);
+    page = ON + post(256, "2026-12-07T14:38:00+00:00", "🔴 16:34 Світло зникло", "🕓 Воно було 20год");
+    await svitlo();
+    assert.equal(sent.length, 1);
+    assert.equal(String(sent[0].chat_id), String(ADMIN));
+    assert.match(plain(sent[0]), /Пробний режим — Світлобот \(Голосіївська, 4\):\n\n🔴 Світло зникло о 16:34/);
+    await svitlo();
+    assert.equal(sent.length, 1); // без повторів
+  });
+
+  test("тексти з графіком", () => {
+    const days = JSON.stringify({ "2026-12-06": Array.from({ length: 24 }, (_, i) => (i >= 17 && i < 20 ? "no" : i === 16 ? "second" : i === 20 ? "first" : "yes")) });
+    const [off, on] = parseSvitlo(OFF + ON);
+    const s = scheduleAt(days, off.date, off.minute);
+    assert.match(svitloText(off, s), /🔴 <b>Світло зникло о 16:34<\/b>\nЗа графіком: відключення 16:30–20:30/);
+    assert.match(svitloText(on, null, s), /🟢 <b>Світло з'явилося о 20:41<\/b>\nНе було 4 год 6 хв · за графіком відключення до 20:30/);
+    const morning = { ...off, minute: 9 * 60 + 6 };
+    assert.match(svitloText(morning, scheduleAt(days, off.date, morning.minute)), /За графіком світло мало бути до 16:30/);
+  });
+
+  test("канал не читається — одне попередження на добу", async () => {
+    page = "";
+    await svitlo();
+    await svitlo();
+    assert.equal(sent.filter((m) => /Не вдається прочитати канал Світлобота/.test(m.text)).length, 1);
+  });
+
+  test("звичайний cron не чіпає Світлобот", async () => {
+    page = ON;
+    const waits = [];
+    await worker.scheduled({ cron: "*/10 * * * *" }, env(), { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'svitlo'").get().n, 0);
   });
 });
