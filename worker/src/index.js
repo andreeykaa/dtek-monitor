@@ -915,12 +915,23 @@ async function onSvitlo(env) {
   if (prev && prev.id === last.id) return;
   const admin = await env.DB.prepare("SELECT last_days FROM users WHERE chat_id = ?").bind(env.ADMIN_CHAT_ID).first();
   const sched = scheduleAt(admin?.last_days, last.date, last.minute);
-  await setMeta(env, "svitlo", JSON.stringify({ id: last.id, on: last.on, offSched: last.on ? null : sched }));
+  // для «з'явилося» — графік у момент зникнення, але за поточними даними (група могла змінитись)
+  const offSched = prev?.off ? scheduleAt(admin?.last_days, prev.off.date, prev.off.minute) || prev.offSched : prev?.offSched;
+  await setMeta(
+    env,
+    "svitlo",
+    JSON.stringify({
+      id: last.id,
+      on: last.on,
+      off: last.on ? null : { date: last.date, minute: last.minute },
+      offSched: last.on ? null : sched,
+    })
+  );
   if (!prev) return; // перший запуск — лише запам'ятовуємо
   if (prev.on === last.on) return; // той самий стан (повтор поста)
   const { minute } = kyivNow();
   const quiet = minute < 7 * 60;
-  await send(env, env.ADMIN_CHAT_ID, svitloText(last, sched, prev.offSched), quiet ? { disable_notification: true } : {});
+  await send(env, env.ADMIN_CHAT_ID, svitloText(last, sched, offSched), quiet ? { disable_notification: true } : {});
 }
 
 // ---------------------------------------------------------------- entry
