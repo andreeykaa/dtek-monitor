@@ -620,6 +620,41 @@ OBSERVE = True  # записувати зміни полів ДТЕК про е�
 OBS_FIELDS = ("type", "sub_type", "start_date", "end_date")
 
 
+def house_watch(db, users, houses_by_street, quiet):
+    """Лише для адміна: групи його будинку і позначка ДТЕК «складна схема» (поле cek) — повідомляє про зміни."""
+    adm = next((u for u in users if str(u["chat_id"]) == ADMIN_ID and u["state"] == "active"), None)
+    if not adm:
+        return
+    resp = houses_by_street.get(adm["street"])
+    houses = (resp or {}).get("data") or {}
+    key = find_house(houses, adm["house"]) if houses else None
+    if key is None:
+        return
+    h = houses[key]
+    cur = {"groups": [group_name(g) for g in (h.get("sub_type_reason") or [])], "cek": h.get("cek") or None}
+    row = db.q("SELECT value FROM meta WHERE key = 'house_watch'")
+    prev = json.loads(row[0]["value"]) if row else None
+    if prev == cur:
+        return
+    db.q("INSERT INTO meta (key, value) VALUES ('house_watch', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+         json.dumps(cur, ensure_ascii=False))
+    gr = lambda x: ", ".join(x["groups"]) or "немає"
+    ck = lambda x: f"є ({html.escape(str(x['cek']))})" if x["cek"] else "немає"
+    addr = f"📍 {html.escape(adm['street'])}, {html.escape(key)}"
+    if prev is None:
+        text = (f"🏠 <b>Стежу за даними ДТЕК про ваш будинок</b>\n{addr}\n\n"
+                f"Групи будинку: {gr(cur)}\nПозначка «складна схема»: {ck(cur)}")
+    else:
+        lines = []
+        if prev.get("groups") != cur["groups"]:
+            lines.append(f"Групи будинку: {gr(prev)} → <b>{gr(cur)}</b>")
+        if prev.get("cek") != cur["cek"]:
+            lines.append(f"Позначка «складна схема»: {ck(prev)} → <b>{ck(cur)}</b>")
+        text = f"🏠 <b>Дані ДТЕК про ваш будинок змінились</b>\n{addr}\n\n" + "\n".join(lines)
+    tg_send(ADMIN_ID, text, silent=quiet)
+    log("Будинок адміна: дані ДТЕК змінились — повідомлено")
+
+
 def observe(db, users, houses_by_street, banner, now):
     """Записує в outage_log лише зміни стану для будинків активних користувачів і зміни банера."""
     at = now.isoformat(timespec="seconds")
@@ -1002,6 +1037,7 @@ def main() -> int:
     if OBSERVE:
         try:
             observe(db, users, houses_by_street, site.get("banner"), now)
+            house_watch(db, users, houses_by_street, quiet)
         except Exception as e:  # спостереження ніколи не має ламати основну перевірку
             log(f"Спостереження: помилка {type(e).__name__}: {e}")
 

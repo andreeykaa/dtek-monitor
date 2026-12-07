@@ -400,7 +400,7 @@ class BannerTest(unittest.TestCase):
     def test_first_run_silent_then_emergency_and_back(self):
         self.banner = NORMAL
         self.run_at(9, 0)
-        self.assertEqual(self.texts(self.ADMIN), [])        # перший запуск — лише запам'ятовує
+        self.assertEqual([x for x in self.texts(self.ADMIN) if "🏠" not in x], [])  # перший запуск — лише запам'ятовує
         self.banner = NORMAL2
         self.assertEqual(self.run_at(9, 10), [])            # звичайний → звичайний
         self.banner = EMERG
@@ -559,3 +559,30 @@ class ChangeLinesTest(unittest.TestCase):
         html_ = check.day_html("2026-12-03", "сьогодні", self.H(*new), "🔄", old=self.H(*old))
         self.assertIn("🔄 Графік змінено повністю", html_)
         self.assertIn("Раніше без світла: 00:00–02:00", html_)
+
+
+class HouseWatchTest(unittest.TestCase):
+    ADMIN = "42"
+    tearDown, add, run_at, texts = CheckerTest.tearDown, CheckerTest.add, CheckerTest.run_at, CheckerTest.texts
+
+    def setUp(self):
+        CheckerTest.setUp(self)
+        self.patches["ADMIN_ID"] = check.ADMIN_ID
+        check.ADMIN_ID = self.ADMIN
+        self.add(self.ADMIN)
+        self.add(1)
+
+    def test_baseline_then_changes(self):
+        self.run_at(9, 0)
+        t = [x for x in self.texts(self.ADMIN) if "🏠" in x]
+        self.assertEqual(len(t), 1)
+        self.assertIn("Групи будинку: 33", t[0])
+        self.assertIn("«складна схема»: немає", t[0])
+        self.run_at(9, 10)
+        self.assertFalse(any("🏠" in x for x in self.texts(self.ADMIN)))   # без змін — мовчить
+        self.houses = {"7": {"sub_type_reason": ["GPV32.1", "GPV33.1"], "cek": "1"}}
+        self.run_at(9, 20)
+        t = [x for x in self.texts(self.ADMIN) if "🏠" in x][0]
+        self.assertIn("Групи будинку: 33 → 32, 33", t)
+        self.assertIn("«складна схема»: немає → є (1)", t)
+        self.assertFalse(any("🏠" in x for x in self.texts(1)))           # іншим нічого
