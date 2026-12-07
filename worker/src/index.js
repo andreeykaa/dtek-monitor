@@ -416,19 +416,37 @@ async function setMeta(env, key, value) {
     .run();
 }
 
+// /broadcast — усім активним; /broadcast_house — лише активним з тією ж адресою, що в адміна
 async function onBroadcast(env, chatId, text) {
-  const body = text.replace(/^\/broadcast(@\S+)?/i, "").trim();
+  const house = /^\/broadcast_house/i.test(text);
+  const cmd = house ? "/broadcast_house" : "/broadcast";
+  const body = text.replace(/^\/broadcast(_house)?(@\S+)?/i, "").trim();
   if (!body) {
     return send(
       env,
       chatId,
-      "Використання: <code>/broadcast текст повідомлення</code>\n\nТекст можна писати в кілька рядків. Перед відправкою я покажу, як він виглядатиме."
+      `Використання: <code>${cmd} текст повідомлення</code>\n\nТекст можна писати в кілька рядків. Перед відправкою я покажу, як він виглядатиме.` +
+        (house ? "\n\nПовідомлення отримають лише користувачі з вашою адресою." : "")
     );
   }
   if (body.length > 3500) return send(env, chatId, `Задовгий текст: ${body.length} символів (максимум 3500).`);
-  const { n } = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE state = 'active'").first();
-  await setMeta(env, "broadcast_draft", body);
-  return send(env, chatId, `<i>Так побачать повідомлення ${n} активних користувачів:</i>\n\n${broadcastHtml(body)}`, {
+  let to = null;
+  let n;
+  if (house) {
+    const me = await getUser(env, chatId);
+    if (!me?.street || !me?.house) return send(env, chatId, "Спершу вкажіть свою адресу — /address");
+    to = { street: me.street, house: me.house };
+    ({ n } = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE state = 'active' AND street = ? AND house = ?")
+      .bind(to.street, to.house)
+      .first());
+  } else {
+    ({ n } = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE state = 'active'").first());
+  }
+  await setMeta(env, "broadcast_draft", JSON.stringify({ body, to }));
+  const who = to
+    ? `${n} активних користувачів з адресою ${esc(to.street)}, ${esc(to.house)}`
+    : `${n} активних користувачів`;
+  return send(env, chatId, `<i>Так побачать повідомлення ${who}:</i>\n\n${broadcastHtml(body)}`, {
     reply_markup: {
       inline_keyboard: [
         [{ text: `📤 Надіслати (${n})`, callback_data: "bc:send" }],
@@ -659,12 +677,13 @@ async function onMessage(env, msg) {
       chatId,
       HELP +
         (isAdmin(env, chatId)
-          ? "\n\n<b>Адмін:</b>\n• /broadcast текст — повідомлення всім активним\n• /stats — статистика\n" +
+          ? "\n\n<b>Адмін:</b>\n• /broadcast текст — повідомлення всім активним\n" +
+            "• /broadcast_house текст — лише користувачам з вашою адресою\n• /stats — статистика\n" +
             "• відповісти на відгук — Reply на повідомлення з відгуком"
           : "")
     );
   }
-  if (cmd === "/broadcast" && isAdmin(env, chatId)) return onBroadcast(env, chatId, text);
+  if ((cmd === "/broadcast" || cmd === "/broadcast_house") && isAdmin(env, chatId)) return onBroadcast(env, chatId, text);
   if (cmd === "/stats" && isAdmin(env, chatId)) return onStats(env, chatId);
   if (cmd === "/remind" && isAdmin(env, chatId)) return onRemind(env, chatId);
 
@@ -703,10 +722,17 @@ async function onCallback(env, cb) {
     await setMeta(env, "broadcast_draft", null);
     if (data === "bc:no") return send(env, chatId, "Розсилку скасовано.");
     if (!draft) return send(env, chatId, "Чернетку не знайдено — надішліть /broadcast ще раз.");
+    let d;
+    try {
+      d = JSON.parse(draft.value);
+    } catch {
+      d = { body: draft.value, to: null }; // чернетка старого формату
+    }
+    if (typeof d !== "object" || d === null || !d.body) d = { body: draft.value, to: null };
     await setMeta(
       env,
       "broadcast",
-      JSON.stringify({ html: broadcastHtml(draft.value), admin: chatId, at: new Date().toISOString() })
+      JSON.stringify({ html: broadcastHtml(d.body), to: d.to || null, admin: chatId, at: new Date().toISOString() })
     );
     const fast = await triggerCheck(env, "broadcast");
     return send(

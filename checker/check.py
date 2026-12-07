@@ -789,13 +789,20 @@ def banner_watch(db, banner, admin_days, now, quiet):
         log(f"Банер: повідомлення адміну ({BANNER_MODE_LABEL[mode]}) — {st}")
 
 
+def broadcast_targets(broadcast, users):
+    """Кому розсилка: усім активним або лише за адресою (/broadcast_house)."""
+    to = broadcast.get("to")
+    return [u for u in users if u["state"] == "active"
+            and (not to or (u["street"] == to["street"] and u["house"] == to["house"]))]
+
+
 def broadcast_only(db, users) -> None:
     """Режим паузи: лише повідомлення адміна всім активним, без звернення до сайту ДТЕК."""
     rows = db.q("SELECT value FROM meta WHERE key = 'broadcast'")
     if not rows:
         return
     broadcast = json.loads(rows[0]["value"])
-    active = [u for u in users if u["state"] == "active"]
+    active = broadcast_targets(broadcast, users)
     results = send_all({u["chat_id"]: [(broadcast["html"], main_keyboard(u["warn"] == 1))] for u in active})
     db.q("DELETE FROM meta WHERE key = 'broadcast'")
     for cid, st in results.items():
@@ -968,7 +975,7 @@ def main() -> int:
     # ---------- повідомлення адміна всім активним (/broadcast)
     bc_rows = db.q("SELECT value FROM meta WHERE key = 'broadcast'")
     broadcast = json.loads(bc_rows[0]["value"]) if bc_rows else None
-    bc_ids = [u["chat_id"] for u in users if u["state"] == "active"] if broadcast else []
+    bc_ids = [u["chat_id"] for u in broadcast_targets(broadcast, users)] if broadcast else []
     for cid in bc_ids:
         outbox.setdefault(cid, []).append((broadcast["html"], kbs[cid]))
 
