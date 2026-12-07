@@ -531,6 +531,21 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(svitloText(morning, scheduleAt(days, off.date, morning.minute)), /За графіком світло мало бути до 16:30/);
   });
 
+  test("«з'явилося» бере графік за поточною групою, а не тією, що була при зникненні", async () => {
+    page = OFF;
+    await svitlo(); // перший запуск — запам'ятали «зникло о 16:34»
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'svitlo'").run(
+      JSON.stringify({ id: 254, on: false, off: { date: "2026-12-06", minute: 16 * 60 + 34 },
+        offSched: { kind: "-", from: 33, to: 41 } }) // стара група: до 20:30
+    );
+    // нова група: відключення 16:00–21:00
+    const hours = Array.from({ length: 24 }, (_, i) => (i >= 16 && i < 21 ? "no" : "yes"));
+    db.prepare("UPDATE users SET last_days = ? WHERE chat_id = ?").run(JSON.stringify({ "2026-12-06": hours }), ADMIN);
+    page = OFF + ON;
+    await svitlo();
+    assert.match(plain(last()), /за графіком відключення до 21:00/);
+  });
+
   test("канал не читається — одне попередження на добу", async () => {
     page = "";
     await svitlo();
