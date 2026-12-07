@@ -280,6 +280,18 @@ class CheckerTest(unittest.TestCase):
         self.assertIn("Розсилку надіслано: 2 з 2", self.texts(42)[-1])
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'broadcast'").fetchone()[0], 0)
 
+    def test_broadcast_house(self):
+        self.add(42)
+        self.add(1)
+        self.add(2, house="9")
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)",
+                         (json.dumps({"html": "🏠 Сусідам", "admin": 42,
+                                      "to": {"street": "просп. Голосіївський", "house": "7"}}),))
+        self.con.commit()
+        self.run_at(9, 0)
+        self.assertEqual(sorted(m["cid"] for m in self.sent if m["text"] == "🏠 Сусідам"), [1, 42])
+        self.assertIn("Розсилку надіслано: 2 з 2", self.texts(42)[-1])
+
     # ---------------------------------------------------------------- навантаження
 
     def test_many_users_few_db_queries(self):

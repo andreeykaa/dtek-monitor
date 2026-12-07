@@ -267,6 +267,19 @@ describe("адмін: /broadcast і /stats", () => {
     assert.match(bc.html, /Тест/);
     assert.deepEqual(dispatched, ["broadcast"]);
   });
+  test("розсилка лише своєму будинку", async () => {
+    addActive(ADMIN);
+    addActive(1);
+    addActive(2, { house: "9" });
+    await msg(ADMIN, "/broadcast_house Для сусідів");
+    assert.match(plain(last()), /2 активних користувачів з адресою просп\. Голосіївський, 7/);
+    await tap(ADMIN, "bc:send");
+    const bc = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'broadcast'").get().value);
+    assert.deepEqual(bc.to, { street: "просп. Голосіївський", house: "7" });
+    assert.match(bc.html, /Для сусідів/);
+    await msg(1, "/broadcast_house привіт");
+    assert.doesNotMatch(last().text, /побачать/);
+  });
   test("/stats рахує стани", async () => {
     addActive(ADMIN, { warn: 1 });
     addActive(1);
