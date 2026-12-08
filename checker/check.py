@@ -620,6 +620,9 @@ OBSERVE = True  # записувати зміни полів ДТЕК про е�
 OBS_FIELDS = ("type", "sub_type", "start_date", "end_date")
 
 
+HOUSE_WATCH = False  # спостереження за групами будинку адміна (вимкнено 08.12; функція лишається для повторного ввімкнення)
+
+
 def house_watch(db, users, houses_by_street, quiet):
     """Лише для адміна: групи його будинку і позначка ДТЕК «складна схема» (поле cek) — повідомляє про зміни."""
     adm = next((u for u in users if str(u["chat_id"]) == ADMIN_ID and u["state"] == "active"), None)
@@ -1037,7 +1040,8 @@ def main() -> int:
     if OBSERVE:
         try:
             observe(db, users, houses_by_street, site.get("banner"), now)
-            house_watch(db, users, houses_by_street, quiet)
+            if HOUSE_WATCH:
+                house_watch(db, users, houses_by_street, quiet)
         except Exception as e:  # спостереження ніколи не має ламати основну перевірку
             log(f"Спостереження: помилка {type(e).__name__}: {e}")
 

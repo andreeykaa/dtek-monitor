@@ -569,8 +569,15 @@ class HouseWatchTest(unittest.TestCase):
         CheckerTest.setUp(self)
         self.patches["ADMIN_ID"] = check.ADMIN_ID
         check.ADMIN_ID = self.ADMIN
+        self.patches["HOUSE_WATCH"] = check.HOUSE_WATCH
+        check.HOUSE_WATCH = True
         self.add(self.ADMIN)
         self.add(1)
+
+    def test_off_by_default(self):
+        check.HOUSE_WATCH = False
+        self.run_at(9, 0)
+        self.assertFalse(any("🏠" in x for x in self.texts(self.ADMIN)))
 
     def test_baseline_then_changes(self):
         self.run_at(9, 0)
