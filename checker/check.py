@@ -202,10 +202,17 @@ def fetch_site(streets):
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
-        try:
-            browser = p.chromium.launch(headless=True, channel="chromium")
-        except Exception:
-            browser = p.chromium.launch(headless=True)
+        # Спершу Google Chrome, уже встановлений на серверах GitHub (нічого не треба завантажувати),
+        # інакше — Chromium від Playwright (якщо його встановив запасний крок у check.yml)
+        browser = None
+        for kw in ({"channel": "chrome"}, {"channel": "chromium"}, {}):
+            try:
+                browser = p.chromium.launch(headless=True, **kw)
+                break
+            except Exception as e:
+                log(f"Браузер {kw.get('channel', 'типовий')} недоступний: {type(e).__name__}")
+        if browser is None:
+            raise RuntimeError("не вдалося запустити жоден браузер")
         ua = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               f"(KHTML, like Gecko) Chrome/{browser.version} Safari/537.36")
         page = browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=ua).new_page()

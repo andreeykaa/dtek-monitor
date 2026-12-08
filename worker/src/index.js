@@ -891,25 +891,47 @@ export function svitloText(ev, sched, offSched) {
   return head + `🟢 <b>Світло з'явилося о ${hmMin(ev.minute)}</b>` + (parts.length ? `\n${parts.join(" · ")}` : "");
 }
 
+const SVITLO_ALERT_AFTER = 5; // невдач поспіль (~10 хв) до попередження адміну
+
 async function onSvitlo(env) {
   if (!env.ADMIN_CHAT_ID) return;
   const prev = JSON.parse((await getMeta(env, "svitlo")) || "null");
   let events = [];
+  let reason = null;
   try {
     const r = await fetch(`https://t.me/s/${SVITLO.channel}`, { headers: { "User-Agent": "dtek-monitor-bot" } });
-    if (r.ok) events = parseSvitlo(await r.text());
-    else console.error("svitlo:", r.status);
+    if (r.ok) {
+      events = parseSvitlo(await r.text());
+      if (!events.length) reason = "на сторінці не знайдено повідомлень про світло — можливо, змінився формат";
+    } else {
+      reason = `Telegram відповідає помилкою ${r.status}` + (r.status === 429 ? " (забагато запитів)" : "");
+    }
   } catch (e) {
     console.error("svitlo:", String(e));
+    reason = "немає з'єднання з Telegram";
   }
-  if (!events.length) {
-    // раз на добу кажемо адміну, що канал не читається
-    const today = kyivNow().date;
-    if ((await getMeta(env, "svitlo_err")) !== today) {
-      await setMeta(env, "svitlo_err", today);
-      await send(env, env.ADMIN_CHAT_ID, `⚠️ Не вдається прочитати канал Світлобота (${SVITLO.label}). Пробні повідомлення поки не надходять.`);
+  const fail = JSON.parse((await getMeta(env, "svitlo_fail")) || "null"); // {n, since, alerted}
+  if (reason) {
+    console.error("svitlo:", reason);
+    const cur = { n: (fail?.n || 0) + 1, since: fail?.since || new Date().toISOString(), alerted: !!fail?.alerted };
+    if (!cur.alerted && cur.n >= SVITLO_ALERT_AFTER) {
+      const mins = Math.round((Date.now() - Date.parse(cur.since)) / 60000);
+      await send(
+        env,
+        env.ADMIN_CHAT_ID,
+        `⚠️ Не вдається прочитати канал Світлобота (${SVITLO.label}) вже ${mins} хв.\nПричина: ${reason}.`
+      );
+      cur.alerted = true;
     }
+    await setMeta(env, "svitlo_fail", JSON.stringify(cur));
     return;
+  }
+  if (fail) {
+    await setMeta(env, "svitlo_fail", null);
+    if (fail.alerted) {
+      const mins = Math.round((Date.now() - Date.parse(fail.since)) / 60000);
+      await send(env, env.ADMIN_CHAT_ID, `✅ Канал Світлобота знову читається (перерва ${mins} хв).`);
+    }
   }
   const last = events[events.length - 1];
   if (prev && prev.id === last.id) return;
