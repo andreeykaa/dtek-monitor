@@ -13,6 +13,7 @@ const ADMIN = 42;
 
 // ------------------------------------------------------------ середовище
 
+let tgFail = 0;
 let db, sent, edited, dispatched, ghStatus, ghExpiry, msgId;
 
 function makeD1(database) {
@@ -52,6 +53,7 @@ beforeEach(() => {
   ghStatus = 204;
   ghExpiry = null;
   msgId = 100;
+  tgFail = 0;
   globalThis.fetch = async (url, init) => {
     if (url.includes("api.github.com")) {
       dispatched.push(JSON.parse(init.body).inputs?.reason);
@@ -62,6 +64,10 @@ beforeEach(() => {
     const method = url.split("/").pop();
     const body = JSON.parse(init.body);
     if (method === "sendMessage") {
+      if (tgFail > 0) {
+        tgFail--;
+        return new Response("<html>502 Bad Gateway</html>", { status: 502 });
+      }
       sent.push(body);
       return Response.json({ ok: true, result: { message_id: ++msgId } });
     }
@@ -566,6 +572,24 @@ describe("Світлобот (пробний режим)", () => {
     page = "<html>інший формат</html>";
     for (let i = 0; i < 5; i++) await svitlo();
     assert.match(last().text, /не знайдено повідомлень про світло/);
+  });
+
+  test("збій Telegram: повтор у межах запуску, а якщо не вдалось — на наступному запуску", async () => {
+    page = OFF;
+    await svitlo();
+    page = OFF + ON;
+    tgFail = 3; // усі 3 спроби цього запуску невдалі
+    await svitlo();
+    assert.equal(sent.length, 0);
+    const st = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo_status'").get().value);
+    assert.equal(st.sent.retry, true);
+    assert.equal(JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'tg_error'").get().value).status, 502);
+    tgFail = 1; // наступний запуск: перша спроба невдала, друга — успішна
+    await svitlo();
+    assert.equal(sent.length, 1);
+    assert.match(plain(sent[0]), /Світло з'явилося о 20:41/);
+    await svitlo();
+    assert.equal(sent.length, 1); // без повторів після успіху
   });
 
   test("звичайний cron не чіпає Світлобот", async () => {

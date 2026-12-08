@@ -860,6 +860,32 @@ def broadcast_only(db, users) -> None:
     log(f"Розсилка адміна: {ok_n}/{len(active)}")
 
 
+def worker_report(db, now):
+    """Рядки в журнал GitHub про роботу воркера (Світлобот, помилки Telegram) — щоб бачити причину без запитів у базу."""
+    rows = {r["key"]: r["value"] for r in db.q(
+        "SELECT key, value FROM meta WHERE key IN ('svitlo_status', 'tg_error')")}
+    hm_ = lambda iso: datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(KYIV).strftime("%H:%M")
+    age = lambda iso: (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds() / 60
+    if "svitlo_status" in rows:
+        st = json.loads(rows["svitlo_status"])
+        if age(st["at"]) > 6:
+            log(f"Світлобот: воркер не оновлював стан з {hm_(st['at'])} — можливо, не запускається")
+        elif st.get("ok"):
+            sent = st.get("sent") or {}
+            sent_s = ("надіслано ✓" if sent.get("ok") else
+                      f"НЕ надіслано (помилка {sent.get('error')}){', повтор на наступному запуску' if sent.get('retry') else ''}")
+            same = sent.get("id") == st.get("post")
+            log(f"Світлобот: читання ок ({hm_(st['at'])}), останній пост №{st.get('post')} — "
+                f"{'світло є' if st.get('on') else 'світла немає'} з {st.get('event')}"
+                + (f", {sent_s}" if same else ", повідомлення по ньому не потрібне"))
+        else:
+            log(f"Світлобот: не вдається прочитати канал ({st.get('fails')} раз поспіль): {st.get('reason')}")
+    if "tg_error" in rows:
+        e = json.loads(rows["tg_error"])
+        if age(e["at"]) <= 11:
+            log(f"Telegram (воркер): помилка о {hm_(e['at'])} — {e.get('method')}, HTTP {e.get('status')}: {e.get('note')}")
+
+
 def main() -> int:
     missing = [n for n, v in (("CLOUDFLARE_API_TOKEN", CF_TOKEN), ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
                               ("TELEGRAM_BOT_TOKEN", TG_TOKEN)) if not v]
@@ -1051,6 +1077,11 @@ def main() -> int:
                 house_watch(db, users, houses_by_street, quiet)
         except Exception as e:  # спостереження ніколи не має ламати основну перевірку
             log(f"Спостереження: помилка {type(e).__name__}: {e}")
+
+    try:
+        worker_report(db, now)
+    except Exception as e:
+        log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
         adm = next((x for x in users if str(x["chat_id"]) == ADMIN_ID and x["state"] == "active"), None)

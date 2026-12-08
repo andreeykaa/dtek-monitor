@@ -12,7 +12,7 @@ import re
 import sqlite3
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -593,3 +593,30 @@ class HouseWatchTest(unittest.TestCase):
         self.assertIn("Групи будинку: 33 → 32, 33", t)
         self.assertIn("«складна схема»: немає → є (1)", t)
         self.assertFalse(any("🏠" in x for x in self.texts(1)))           # іншим нічого
+
+
+class WorkerReportTest(unittest.TestCase):
+    tearDown, add, run_at = CheckerTest.tearDown, CheckerTest.add, CheckerTest.run_at
+
+    def setUp(self):
+        CheckerTest.setUp(self)
+        self.logs = []
+        self.patches["log"] = check.log
+        check.log = lambda m: self.logs.append(m)
+        self.add(1)
+
+    def meta(self, key, value):
+        self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, json.dumps(value)))
+        self.con.commit()
+
+    def test_lines(self):
+        now = DAY.replace(hour=0, minute=10)
+        iso = lambda m: (now - timedelta(minutes=m)).astimezone(timezone.utc).isoformat()
+        self.meta("svitlo_status", {"at": iso(1), "ok": True, "post": 269, "on": True, "event": "2026-12-08 23:56",
+                                    "sent": {"id": 269, "ok": False, "error": 502, "retry": True}})
+        self.meta("tg_error", {"at": iso(3), "method": "sendMessage", "status": 502, "note": "не JSON: <html>"})
+        self.run_at(0, 10)
+        text = "\n".join(self.logs)
+        self.assertIn("Світлобот: читання ок (00:09), останній пост №269 — світло є з 2026-12-08 23:56, "
+                      "НЕ надіслано (помилка 502), повтор на наступному запуску", text)
+        self.assertIn("Telegram (воркер): помилка о 00:07 — sendMessage, HTTP 502: не JSON: <html>", text)

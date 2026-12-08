@@ -84,15 +84,51 @@ export function searchStreets(streets, query, limit = MAX_MATCHES) {
   return { total: found.length, items: found.slice(0, limit) };
 }
 
+// Telegram API з повторами: мережеві збої, 5xx, 429 і незрозумілі відповіді повторюємо до 3 разів.
+// Остання помилка (без chat_id і тексту) зберігається в meta tg_error — її показує журнал перевірки на GitHub.
+const TG_ATTEMPTS = 3;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 async function tg(env, method, body) {
-  const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!data.ok) console.error(`Telegram ${method}:`, JSON.stringify(data));
-  return data;
+  let data = {};
+  let status = 0;
+  let note = "";
+  for (let i = 1; i <= TG_ATTEMPTS; i++) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      status = r.status;
+      const raw = await r.text();
+      try {
+        data = JSON.parse(raw);
+        note = data.description || "";
+      } catch {
+        data = {};
+        note = `не JSON: ${raw.slice(0, 120)}`;
+      }
+    } catch (e) {
+      status = 0;
+      data = {};
+      note = `мережа: ${String(e).slice(0, 120)}`;
+    }
+    if (data.ok) return data;
+    const retryable = status === 0 || status === 429 || status >= 500 || !("ok" in data);
+    console.error(`Telegram ${method}: спроба ${i}/${TG_ATTEMPTS}, HTTP ${status}, ${note}`);
+    if (!retryable || i === TG_ATTEMPTS) break;
+    const wait = status === 429 ? Math.min((data.parameters?.retry_after || 2) * 1000, 10000) : 1000 * i * 2;
+    await sleep(wait);
+  }
+  try {
+    await setMeta(
+      env,
+      "tg_error",
+      JSON.stringify({ at: new Date().toISOString(), method, status, note: note.slice(0, 160) })
+    );
+  } catch {}
+  return { ...data, ok: false, error_code: data.error_code || status };
 }
 
 const send = (env, chat_id, text, extra = {}) =>
@@ -893,6 +929,9 @@ export function svitloText(ev, sched, offSched) {
 
 const SVITLO_ALERT_AFTER = 5; // невдач поспіль (~10 хв) до попередження адміну
 
+// Стан Світлобота для журналу перевірки на GitHub (без особистих даних: канал публічний)
+const svitloStatus = (env, st) => setMeta(env, "svitlo_status", JSON.stringify({ at: new Date().toISOString(), ...st }));
+
 async function onSvitlo(env) {
   if (!env.ADMIN_CHAT_ID) return;
   const prev = JSON.parse((await getMeta(env, "svitlo")) || "null");
@@ -916,44 +955,56 @@ async function onSvitlo(env) {
     const cur = { n: (fail?.n || 0) + 1, since: fail?.since || new Date().toISOString(), alerted: !!fail?.alerted };
     if (!cur.alerted && cur.n >= SVITLO_ALERT_AFTER) {
       const mins = Math.round((Date.now() - Date.parse(cur.since)) / 60000);
-      await send(
+      const res = await send(
         env,
         env.ADMIN_CHAT_ID,
         `⚠️ Не вдається прочитати канал Світлобота (${SVITLO.label}) вже ${mins} хв.\nПричина: ${reason}.`
       );
-      cur.alerted = true;
+      cur.alerted = !!res.ok; // не доставили — спробуємо на наступному запуску
     }
     await setMeta(env, "svitlo_fail", JSON.stringify(cur));
+    await svitloStatus(env, { ok: false, reason, fails: cur.n });
     return;
   }
   if (fail) {
-    await setMeta(env, "svitlo_fail", null);
+    let cleared = true;
     if (fail.alerted) {
       const mins = Math.round((Date.now() - Date.parse(fail.since)) / 60000);
-      await send(env, env.ADMIN_CHAT_ID, `✅ Канал Світлобота знову читається (перерва ${mins} хв).`);
+      cleared = !!(await send(env, env.ADMIN_CHAT_ID, `✅ Канал Світлобота знову читається (перерва ${mins} хв).`)).ok;
     }
+    if (cleared) await setMeta(env, "svitlo_fail", null);
   }
   const last = events[events.length - 1];
-  if (prev && prev.id === last.id) return;
+  const status = { ok: true, post: last.id, on: last.on, event: `${last.date} ${hmMin(last.minute)}` };
+  if (prev && prev.id === last.id) {
+    await svitloStatus(env, { ...status, sent: prev.sent || null });
+    return;
+  }
   const admin = await env.DB.prepare("SELECT last_days FROM users WHERE chat_id = ?").bind(env.ADMIN_CHAT_ID).first();
   const sched = scheduleAt(admin?.last_days, last.date, last.minute);
   // для «з'явилося» — графік у момент зникнення, але за поточними даними (група могла змінитись)
   const offSched = prev?.off ? scheduleAt(admin?.last_days, prev.off.date, prev.off.minute) || prev.offSched : prev?.offSched;
-  await setMeta(
-    env,
-    "svitlo",
-    JSON.stringify({
-      id: last.id,
-      on: last.on,
-      off: last.on ? null : { date: last.date, minute: last.minute },
-      offSched: last.on ? null : sched,
-    })
-  );
-  if (!prev) return; // перший запуск — лише запам'ятовуємо
-  if (prev.on === last.on) return; // той самий стан (повтор поста)
-  const { minute } = kyivNow();
-  const quiet = minute < 7 * 60;
-  await send(env, env.ADMIN_CHAT_ID, svitloText(last, sched, offSched), quiet ? { disable_notification: true } : {});
+  const next = {
+    id: last.id,
+    on: last.on,
+    off: last.on ? null : { date: last.date, minute: last.minute },
+    offSched: last.on ? null : sched,
+  };
+  // надсилаємо лише першого разу і лише при зміні стану
+  if (prev && prev.on !== last.on) {
+    const quiet = kyivNow().minute < 7 * 60;
+    const res = await send(env, env.ADMIN_CHAT_ID, svitloText(last, sched, offSched), quiet ? { disable_notification: true } : {});
+    if (!res.ok && (res.error_code === 0 || res.error_code === 429 || res.error_code >= 500 || !res.error_code)) {
+      // тимчасовий збій — подію не позначаємо обробленою, наступний запуск спробує ще раз
+      await svitloStatus(env, { ...status, sent: { id: last.id, ok: false, error: res.error_code || 0, retry: true } });
+      return;
+    }
+    next.sent = { id: last.id, ok: !!res.ok, ...(res.ok ? {} : { error: res.error_code }) };
+  } else {
+    next.sent = prev?.sent || null;
+  }
+  await setMeta(env, "svitlo", JSON.stringify(next));
+  await svitloStatus(env, { ...status, sent: next.sent });
 }
 
 // ---------------------------------------------------------------- entry
