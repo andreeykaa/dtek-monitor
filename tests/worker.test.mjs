@@ -546,11 +546,26 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(plain(last()), /за графіком відключення до 21:00/);
   });
 
-  test("канал не читається — одне попередження на добу", async () => {
+  test("разовий збій — тихо; 5 поспіль — попередження з причиною; потім «знову читається»", async () => {
     page = "";
     await svitlo();
+    page = ON;
     await svitlo();
-    assert.equal(sent.filter((m) => /Не вдається прочитати канал Світлобота/.test(m.text)).length, 1);
+    assert.equal(sent.length, 0);
+    page = "";
+    for (let i = 0; i < 6; i++) await svitlo();
+    const alerts = sent.filter((m) => /Не вдається прочитати канал Світлобота/.test(m.text));
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0].text, /Причина: Telegram відповідає помилкою 500\./);
+    page = ON;
+    await svitlo();
+    assert.match(last().text, /✅ Канал Світлобота знову читається \(перерва \d+ хв\)/);
+  });
+
+  test("сторінка без повідомлень про світло — своя причина", async () => {
+    page = "<html>інший формат</html>";
+    for (let i = 0; i < 5; i++) await svitlo();
+    assert.match(last().text, /не знайдено повідомлень про світло/);
   });
 
   test("звичайний cron не чіпає Світлобот", async () => {

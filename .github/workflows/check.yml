@@ -41,17 +41,17 @@ jobs:
       - name: Встановити Playwright
         run: pip install -r checker/requirements.txt
 
-      - name: Кеш браузера
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('checker/requirements.txt') }}
-
-      - name: Встановити Chromium
-        # сервери пакетів Ubuntu іноді не відповідають — до 3 спроб з паузою
+      - name: Браузер
+        # На серверах GitHub уже є Google Chrome — використовуємо його, нічого не завантажуючи.
+        # Лише якщо його раптом немає — встановлюємо Chromium (до 3 спроб, кожна не довше 2 хв).
         run: |
+          if command -v google-chrome >/dev/null; then
+            google-chrome --version
+            exit 0
+          fi
+          echo "::warning::Google Chrome не знайдено — встановлюю Chromium"
           for i in 1 2 3; do
-            python -m playwright install --with-deps chromium && exit 0
+            timeout 120 python -m playwright install --with-deps chromium && exit 0
             echo "::warning::Спроба $i не вдалась, повтор через 15 с"
             sleep 15
           done
