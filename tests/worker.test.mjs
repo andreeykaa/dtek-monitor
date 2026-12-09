@@ -634,6 +634,15 @@ describe("Світлобот (пробний режим)", () => {
     assert.doesNotMatch(plain(last()), /Світлобот/);
   });
 
+  test("запис старого формату без часу події доповнюється", async () => {
+    page = OFF + ON;
+    db.prepare("INSERT INTO meta (key, value) VALUES ('svitlo', ?)").run(JSON.stringify({ id: 255, on: true }));
+    await svitlo();
+    const sv = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo'").get().value);
+    assert.deepEqual(sv.ev, { date: "2026-12-06", minute: 20 * 60 + 41 });
+    assert.equal(sent.length, 0);
+  });
+
   test("звичайний cron не чіпає Світлобот", async () => {
     page = ON;
     const waits = [];

@@ -1117,6 +1117,10 @@ async function onSvitlo(env) {
   const last = events[events.length - 1];
   const status = { ok: true, post: last.id, on: last.on, event: `${last.date} ${hmMin(last.minute)}` };
   if (prev && prev.id === last.id) {
+    if (!prev.ev) {
+      // запис старого формату — доповнюємо час події, щоб «Коли світло?» міг показати фактичний стан
+      await setMeta(env, "svitlo", JSON.stringify({ ...prev, on: last.on, ev: { date: last.date, minute: last.minute } }));
+    }
     await svitloStatus(env, { ...status, sent: prev.sent || null });
     return;
   }
