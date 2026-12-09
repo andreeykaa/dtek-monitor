@@ -872,7 +872,10 @@ def worker_report(db, now):
             log(f"Світлобот: воркер не оновлював стан з {hm_(st['at'])} — можливо, не запускається")
         elif st.get("ok"):
             sent = st.get("sent") or {}
-            sent_s = ("надіслано ✓" if sent.get("ok") else
+            cnt = f" {sent['n']} з {sent['of']}" if "of" in sent else ""
+            who = "мешканцям" if sent.get("live") else "адміну (пробний режим)"
+            sent_s = (f"надіслано {who}{cnt} ✓" if sent.get("ok") else
+                      f"надіслано {who}{cnt}, частина не дійшла (помилка {sent.get('error')})" if sent.get("n") else
                       f"НЕ надіслано (помилка {sent.get('error')}){', повтор на наступному запуску' if sent.get('retry') else ''}")
             same = sent.get("id") == st.get("post")
             log(f"Світлобот: читання ок ({hm_(st['at'])}), останній пост №{st.get('post')} — "
