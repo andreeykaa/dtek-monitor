@@ -887,6 +887,39 @@ def worker_report(db, now):
 
 
 SVITLO_FRESH_MIN = 10
+SVITLO_MUTE_KB = {"inline_keyboard": [[{"text": "🔕 Не надсилати такі повідомлення", "callback_data": "sv:mute"}]]}
+
+
+def svitlo_intro_new(label):
+    """Знайомство зі Світлоботом для нового користувача з адресою, до якої його підключено."""
+    return ("💡 <b>Для вашого будинку є фактичні дані про світло</b>\n\n"
+            "Бот повідомлятиме, коли світло в будинку реально зникає і з'являється — а не лише за графіком.\n\n"
+            f"Звідки дані: поруч, на вул. {html.escape(label)}, працює Світлобот — пристрій, який автоматично "
+            "фіксує наявність світла. Кілька днів ми порівнювали його дані з вашим будинком: світло там зникає "
+            "і з'являється одночасно, з різницею в 1–2 хвилини.\n\n"
+            "Що варто знати:\n"
+            "• функція працює в тестовому режимі, тож можливі неточності;\n"
+            "• повідомлення приходять із запізненням до кількох хвилин;\n"
+            "• це дані сусіднього будинку — якщо там виникне окрема аварія або зламається пристрій, "
+            "повідомлення може бути хибним;\n"
+            "• вночі (00:00–07:00) повідомлення приходять без звуку;\n"
+            "• якщо вимкнете ці повідомлення кнопкою нижче, повернути їх можна командою /svitlo.")
+
+
+def svitlo_target(db):
+    """Адреса, для якої Світлобот увімкнено мешканцям: {'street','house','label','muted','intro'} або None
+    (на відміну від svitlo_fact — не залежить від свіжості даних)."""
+    rows = {r["key"]: r["value"] for r in db.q(
+        "SELECT key, value FROM meta WHERE key IN ('svitlo_live', 'svitlo_status') "
+        "OR key LIKE 'svitlo_mute:%' OR key LIKE 'svitlo_intro:%'")}
+    if rows.get("svitlo_live") != "1" or "svitlo_status" not in rows:
+        return None
+    st = json.loads(rows["svitlo_status"])
+    if not st.get("street"):
+        return None
+    ids = lambda pfx: {int(k.split(":", 1)[1]) for k, v in rows.items() if k.startswith(pfx) and v == "1"}
+    return {"street": st["street"], "house": st["house"], "label": st.get("label") or "",
+            "muted": ids("svitlo_mute:"), "intro": ids("svitlo_intro:")}
 
 
 def svitlo_fact(db, now):
@@ -920,6 +953,13 @@ def main() -> int:
         log("Перевірку графіків призупинено (PAUSE_SITE=1) — сайт ДТЕК не читаю, лише розсилка адміна")
         broadcast_only(db, users)
         return 0
+
+    try:
+        sv_target = svitlo_target(db) if pending else None
+    except Exception as e:
+        sv_target = None
+        log(f"Світлобот: помилка читання налаштувань {type(e).__name__}: {e}")
+    sv_intro_new = []
 
     # Які вулиці питати в ДТЕК: нові адреси + кілька найдавніше перевірених (раптом змінилась група).
     # Для решти активних беремо збережену групу — графік усіх груп і так є на сторінці.
@@ -1005,6 +1045,11 @@ def main() -> int:
                 outbox[cid] = [(intro, kbs[cid]), (text, kbs[cid])]
                 if u["warn"] is None:  # перша реєстрація — один раз пропонуємо попередження
                     outbox[cid].append((OFFER_TEXT, OFFER_KEYBOARD))
+                # адреса з увімкненим Світлоботом — один раз знайомимо
+                if (sv_target and street == sv_target["street"] and key == sv_target["house"]
+                        and cid not in sv_target["muted"] and cid not in sv_target["intro"]):
+                    outbox[cid].append((svitlo_intro_new(sv_target["label"]), SVITLO_MUTE_KB))
+                    sv_intro_new.append(cid)
             else:
                 outbox[cid] = [(f"✅ Адресу знайдено: {html.escape(street)}, {html.escape(key)}\n\n"
                                 "⚠️ Але ДТЕК не вказує для цього будинку групу відключень, "
@@ -1099,6 +1144,11 @@ def main() -> int:
             upd(u, state="stopped")
             log(f"{anon(cid)}: заблокував бота — відписано")
     apply_updates(db, list(updates.values()))
+    delivered = [c for c in sv_intro_new if results.get(c) == "ok"]
+    if delivered:
+        db.q("INSERT INTO meta (key, value) SELECT 'svitlo_intro:' || j.value, '1' FROM json_each(?) j "
+             "WHERE true ON CONFLICT(key) DO UPDATE SET value = '1'", json.dumps(delivered))
+        log(f"Світлобот: знайомство новим мешканцям — {len(delivered)}")
 
     if OBSERVE:
         try:

@@ -1069,7 +1069,7 @@ const svitloStatus = (env, st) =>
   setMeta(
     env,
     "svitlo_status",
-    JSON.stringify({ at: new Date().toISOString(), street: SVITLO.street, house: SVITLO.house, ...st })
+    JSON.stringify({ at: new Date().toISOString(), street: SVITLO.street, house: SVITLO.house, label: SVITLO.label, ...st })
   );
 
 async function onSvitlo(env) {

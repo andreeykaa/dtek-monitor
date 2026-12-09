@@ -125,6 +125,39 @@ class CheckerTest(unittest.TestCase):
         self.assertIn("Адресу підтверджено", self.texts(1)[0])
         self.assertFalse(any("Можу попереджати" in t for t in self.texts()))
 
+    def _svitlo_live(self, muted=()):
+        at = DAY.astimezone(timezone.utc).isoformat()
+        rows = [("svitlo_live", "1"),
+                ("svitlo_status", json.dumps({"at": at, "ok": True, "street": "просп. Голосіївський",
+                                              "house": "7", "label": "Голосіївська, 4"}))]
+        rows += [(f"svitlo_mute:{c}", "1") for c in muted]
+        self.con.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", rows)
+        self.con.commit()
+
+    def test_svitlo_intro_for_new_resident(self):
+        self.add(1, state="pending", warn=None)
+        self.add(2, state="pending", house="9")      # інша адреса
+        self.add(3, state="pending", warn=None)
+        self._svitlo_live(muted=[3])                 # 3 раніше відмовився
+        sent = self.run_at(9, 0)
+        t1 = self.texts(1)
+        self.assertIn("Для вашого будинку є фактичні дані про світло", t1[-1])
+        self.assertIn("на вул. Голосіївська, 4", t1[-1])
+        self.assertIn("Можу попереджати", t1[-2])     # знайомство — після пропозиції попереджень
+        kb = [m for m in sent if m["cid"] == 1][-1]["kb"]
+        self.assertEqual(kb["inline_keyboard"][0][0]["callback_data"], "sv:mute")
+        self.assertFalse(any("фактичні дані" in t for t in self.texts(2) + self.texts(3)))
+        # повторне підтвердження адреси — знайомство вже було
+        self.con.execute("UPDATE users SET state = 'pending' WHERE chat_id = 1")
+        self.con.commit()
+        self.run_at(9, 10)
+        self.assertFalse(any("фактичні дані" in t for t in self.texts(1)))
+
+    def test_no_svitlo_intro_when_not_live(self):
+        self.add(1, state="pending", warn=None)
+        self.run_at(9, 0)
+        self.assertFalse(any("фактичні дані" in t for t in self.texts(1)))
+
     def test_house_not_found(self):
         self.add(1, state="pending", house="99")
         self.run_at(9, 0)
