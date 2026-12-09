@@ -173,6 +173,37 @@ class CheckerTest(unittest.TestCase):
                                     "Залишилось 30 хв · світло буде до 22:00 (4 год)")
         self.assertIn("світла не буде до кінця доби", got[2][1])
 
+    def _svitlo(self, on, live=True, muted=(), mins_ago=1, at_h=12, at_m=30):
+        at = (DAY + timedelta(hours=at_h, minutes=at_m - mins_ago)).astimezone(timezone.utc).isoformat()
+        rows = [("svitlo_status", json.dumps({"at": at, "ok": True, "street": "просп. Голосіївський", "house": "7"})),
+                ("svitlo", json.dumps({"id": 1, "on": on}))]
+        if live:
+            rows.append(("svitlo_live", "1"))
+        rows += [(f"svitlo_mute:{c}", "1") for c in muted]
+        self.con.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", rows)
+        self.con.commit()
+
+    def test_svitlo_skips_warning_if_already_happened(self):
+        self.add(1, warn=1)
+        self.add(2, warn=1)
+        self._svitlo(on=False, muted=[2])          # світла вже немає; користувач 2 відмовився від Світлобота
+        self.run_at(12, 30)
+        self.assertEqual(self.texts(1), [])        # «вимкнення о 13:00» вже сталося — не надсилаємо
+        self.assertIn("13:00 — вимкнення", self.texts(2)[0])
+        self.assertEqual(self.run_at(12, 40), [])  # і пізніше теж не надсилаємо
+
+    def test_svitlo_does_not_skip_if_not_live_or_stale(self):
+        self.add(1, warn=1)
+        self._svitlo(on=False, live=False)
+        self.run_at(12, 30)
+        self.assertIn("13:00 — вимкнення", self.texts(1)[0])
+
+    def test_svitlo_stale_data_ignored(self):
+        self.add(1, warn=1)
+        self._svitlo(on=False, mins_ago=30)
+        self.run_at(12, 30)
+        self.assertIn("13:00 — вимкнення", self.texts(1)[0])
+
     def test_missed_check_and_no_duplicates(self):
         self.add(1, warn=1)
         self.run_at(12, 40)

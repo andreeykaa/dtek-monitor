@@ -14,6 +14,7 @@ const ADMIN = 42;
 // ------------------------------------------------------------ середовище
 
 let tgFail = 0;
+const BTN_NOW_TEXT = "💡 Коли світло?";
 let db, sent, edited, dispatched, ghStatus, ghExpiry, msgId;
 
 function makeD1(database) {
@@ -522,7 +523,7 @@ describe("Світлобот (пробний режим)", () => {
     await svitlo();
     assert.equal(sent.length, 1);
     assert.equal(String(sent[0].chat_id), String(ADMIN));
-    assert.match(plain(sent[0]), /Пробний режим — Світлобот \(Голосіївська, 4\):\n\n🔴 Світло зникло о 16:34/);
+    assert.match(plain(sent[0]), /Пробний режим — так побачать мешканці:\n\n🔴 Світло зникло о 16:34 · Світлобот/);
     await svitlo();
     assert.equal(sent.length, 1); // без повторів
   });
@@ -531,8 +532,8 @@ describe("Світлобот (пробний режим)", () => {
     const days = JSON.stringify({ "2026-12-06": Array.from({ length: 24 }, (_, i) => (i >= 17 && i < 20 ? "no" : i === 16 ? "second" : i === 20 ? "first" : "yes")) });
     const [off, on] = parseSvitlo(OFF + ON);
     const s = scheduleAt(days, off.date, off.minute);
-    assert.match(svitloText(off, s), /🔴 <b>Світло зникло о 16:34<\/b>\nЗа графіком: відключення 16:30–20:30/);
-    assert.match(svitloText(on, null, s), /🟢 <b>Світло з'явилося о 20:41<\/b>\nНе було 4 год 6 хв · за графіком відключення до 20:30/);
+    assert.match(svitloText(off, s), /🔴 <b>Світло зникло о 16:34<\/b> · Світлобот\nЗа графіком: відключення 16:30–20:30/);
+    assert.match(svitloText(on, null, s), /🟢 <b>Світло з'явилося о 20:41<\/b> · Світлобот\nНе було 4 год 6 хв · за графіком відключення до 20:30/);
     const morning = { ...off, minute: 9 * 60 + 6 };
     assert.match(svitloText(morning, scheduleAt(days, off.date, morning.minute)), /За графіком світло мало бути до 16:30/);
   });
@@ -590,6 +591,47 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(plain(sent[0]), /Світло з'явилося о 20:41/);
     await svitlo();
     assert.equal(sent.length, 1); // без повторів після успіху
+  });
+
+  test("для мешканців: /svitlo_on, розсилка подій лише своїй адресі, відмова і повернення, рядок у «Коли світло?»", async () => {
+    const days = db.prepare("SELECT last_days FROM users WHERE chat_id = ?").get(ADMIN).last_days;
+    db.prepare("UPDATE users SET street = 'просп. Голосіївський', house = '7', grp = 'GPV33.1' WHERE chat_id = ?").run(ADMIN);
+    db.prepare("INSERT INTO users (chat_id, state, street, house, grp, last_days) VALUES (5, 'active', 'просп. Голосіївський', '7', 'GPV33.1', ?)").run(days);
+    db.prepare("INSERT INTO users (chat_id, state, street, house, grp, last_days) VALUES (6, 'active', 'вул. Хрещатик', '1', 'GPV1.1', ?)").run(days);
+    await msg(5, "/svitlo_on");
+    assert.equal(sent.length, 0); // не адмін — нічого
+    await msg(ADMIN, "/svitlo_on");
+    const intro = sent.filter((m) => /Нове для нашого будинку/.test(m.text));
+    assert.deepEqual(intro.map((m) => String(m.chat_id)).sort(), [String(ADMIN), "5"]);
+    assert.equal(intro[0].reply_markup.inline_keyboard[0][0].callback_data, "sv:mute");
+    assert.match(last().text, /Знайомство надіслано: 2 з 2/);
+
+    page = OFF;
+    await svitlo();
+    sent = [];
+    page = OFF + ON;
+    await svitlo();
+    assert.deepEqual(sent.map((m) => String(m.chat_id)).sort(), [String(ADMIN), "5"]);
+    assert.doesNotMatch(sent[0].text, /Пробний/);
+    assert.match(plain(sent[0]), /🟢 Світло з'явилося о 20:41 · Світлобот/);
+
+    sent = [];
+    await tap(5, "sv:mute");
+    assert.match(last().text, /більше не надходитимуть/);
+    await msg(6, "/svitlo");
+    assert.match(last().text, /немає даних Світлобота/);
+
+    await msg(ADMIN, BTN_NOW_TEXT);
+    assert.match(plain(last()), /^🟢 Зараз світло є — з 06\.12, 20:41 \(Світлобот\)/);
+    await msg(5, BTN_NOW_TEXT);
+    assert.doesNotMatch(plain(last()), /Світлобот/); // відмовився — без рядка
+    await msg(5, "/svitlo");
+    assert.match(last().text, /знову ввімкнено/);
+
+    await msg(ADMIN, "/svitlo_off");
+    assert.match(last().text, /вимкнено/);
+    await msg(ADMIN, BTN_NOW_TEXT);
+    assert.doesNotMatch(plain(last()), /Світлобот/);
   });
 
   test("звичайний cron не чіпає Світлобот", async () => {

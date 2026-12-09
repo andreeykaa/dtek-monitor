@@ -886,6 +886,24 @@ def worker_report(db, now):
             log(f"Telegram (воркер): помилка о {hm_(e['at'])} — {e.get('method')}, HTTP {e.get('status')}: {e.get('note')}")
 
 
+SVITLO_FRESH_MIN = 10
+
+
+def svitlo_fact(db, now):
+    """Фактичний стан зі Світлобота (якщо ввімкнено для мешканців і дані свіжі):
+    {'street', 'house', 'on', 'muted': {chat_id}} або None."""
+    rows = {r["key"]: r["value"] for r in db.q(
+        "SELECT key, value FROM meta WHERE key IN ('svitlo_live', 'svitlo_status', 'svitlo') OR key LIKE 'svitlo_mute:%'")}
+    if rows.get("svitlo_live") != "1" or "svitlo_status" not in rows or "svitlo" not in rows:
+        return None
+    st, sv = json.loads(rows["svitlo_status"]), json.loads(rows["svitlo"])
+    at = datetime.fromisoformat(st["at"].replace("Z", "+00:00"))
+    if not st.get("ok") or (now - at).total_seconds() > SVITLO_FRESH_MIN * 60 or not st.get("street"):
+        return None
+    muted = {int(k.split(":", 1)[1]) for k, v in rows.items() if k.startswith("svitlo_mute:") and v == "1"}
+    return {"street": st["street"], "house": st["house"], "on": bool(sv.get("on")), "muted": muted}
+
+
 def main() -> int:
     missing = [n for n, v in (("CLOUDFLARE_API_TOKEN", CF_TOKEN), ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
                               ("TELEGRAM_BOT_TOKEN", TG_TOKEN)) if not v]
@@ -948,6 +966,12 @@ def main() -> int:
     kbs = {u["chat_id"]: main_keyboard(u["warn"] == 1) for u in users}
     quiet = now.hour < QUIET_UNTIL
     warned_n = 0
+    skipped_n = 0
+    try:
+        sv_fact = svitlo_fact(db, now)
+    except Exception as e:
+        sv_fact = None
+        log(f"Світлобот: помилка читання стану {type(e).__name__}: {e}")
 
     for u in users:
         cid, street, house = u["chat_id"], u["street"], u["house"]
@@ -1031,10 +1055,16 @@ def main() -> int:
         # ---------- попередження за 30 хв до перемикання (якщо ввімкнено)
         if u["warn"] == 1:
             last = u["warned"] or ""
+            fact_on = (sv_fact["on"] if sv_fact and u["street"] == sv_fact["street"]
+                       and u["house"] == sv_fact["house"] and cid not in sv_fact["muted"] else None)
             for t, state, end_idx, total, mins in upcoming_switches(days, now):
                 key = t.strftime("%Y-%m-%dT%H:%M")
                 if key <= last:
                     continue  # уже попереджали
+                if fact_on is not None and fact_on == (state == "+"):
+                    last = key  # за Світлоботом це вже сталося — попередження зайве
+                    skipped_n += 1
+                    continue
                 k = round((t - datetime.combine(now.date(), dtime(0), tzinfo=KYIV)).total_seconds() / 1800)
                 outbox.setdefault(cid, []).append(
                     (warn_html(t, state, end_idx, total, k, mins, changed=bool(blocks)), kbs[cid], quiet))
@@ -1097,7 +1127,7 @@ def main() -> int:
 
     ok = sum(st == "ok" for st in results.values())
     log(f"Готово за {time.monotonic() - started:.0f} с. Надіслано: {ok} користувачам "
-        f"(попереджень: {warned_n}), оновлено записів: {len(updates)}. Оновлено ДТЕК: {update}")
+        f"(попереджень: {warned_n}{f', пропущено за Світлоботом: {skipped_n}' if skipped_n else ''}), оновлено записів: {len(updates)}. Оновлено ДТЕК: {update}")
     return 0
 
 
