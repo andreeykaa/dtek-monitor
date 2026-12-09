@@ -380,7 +380,14 @@ class CheckerTest(unittest.TestCase):
         return [dict(r) for r in self.con.execute(
             "SELECT street, house, type, sub_type, start_date, end_date FROM outage_log ORDER BY id")]
 
+    def test_observation_off_by_default(self):
+        self.add(1)
+        self.run_at(11, 0)
+        self.assertEqual(self.obs(), [])
+
     def test_observation_logs_only_changes_and_sends_nothing(self):
+        self.patches["OBSERVE"] = check.OBSERVE
+        check.OBSERVE = True
         self.add(1)
         self.run_at(11, 0)
         self.assertEqual(len(self.obs()), 1)          # перший знімок: стан «порожньо»
@@ -406,6 +413,8 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(self.obs()[-1]["type"], "")  # відключення зникло
 
     def test_observation_failure_does_not_break_check(self):
+        self.patches["OBSERVE"] = check.OBSERVE
+        check.OBSERVE = True
         self.add(1)
         orig = check.observe
         check.observe = lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))
@@ -635,6 +644,8 @@ class HouseWatchTest(unittest.TestCase):
         check.ADMIN_ID = self.ADMIN
         self.patches["HOUSE_WATCH"] = check.HOUSE_WATCH
         check.HOUSE_WATCH = True
+        self.patches["OBSERVE"] = check.OBSERVE
+        check.OBSERVE = True  # спостереження за будинком працює в блоці тихого спостереження
         self.add(self.ADMIN)
         self.add(1)
 
