@@ -418,8 +418,8 @@ export function whenLight(lastDaysJson, now = new Date()) {
 async function showNow(env, chatId, user) {
   if (!user || user.state !== "active") return showStatus(env, chatId, user);
   const fact = await svitloFact(env, user);
-  const text = whenLight(user.last_days);
-  return send(env, chatId, fact ? `${factLine(fact)}\n\n${text}` : text, { reply_markup: kbFor(user) });
+  const text = fact ? factText(fact, user.last_days) : whenLight(user.last_days);
+  return send(env, chatId, text, { reply_markup: kbFor(user) });
 }
 
 // Адмін: /svitlo_on — увімкнути для мешканців (і надіслати знайомство), /svitlo_off — назад у пробний режим.
@@ -955,27 +955,59 @@ export function scheduleAt(lastDaysJson, date, minute) {
   return { kind, from: a, to: b };
 }
 
-export function svitloText(ev, sched, offSched, trial = false) {
+const SVITLO_SRC = `за даними Світлобота на сусідньому будинку (вул. ${SVITLO.label})`;
+const spanFrom = (a, b) => (a >= 48 ? `завтра ${range(a - 48, b - 48)}` : range(a, b));
+
+// Графік дня (+ завтра, якщо є) як рядок півгодинних слотів
+function svitloHalves(lastDaysJson, date) {
+  const days = JSON.parse(lastDaysJson || "{}");
+  if (!days[date]) return null;
+  const tomorrow = days[nextDate(date)];
+  return { h: halvesOf(days[date]) + (tomorrow ? halvesOf(tomorrow) : ""), tomorrow: !!tomorrow };
+}
+
+// Наступне відключення після моменту (дата, хвилина): рядок для повідомлення «з'явилося»
+export function nextOutageLine(lastDaysJson, date, minute) {
+  const g = svitloHalves(lastDaysJson, date);
+  if (!g) return "";
+  let i = Math.floor(minute / 30) + 1;
+  while (i < g.h.length && g.h[i] !== "-") i++;
+  if (i >= g.h.length) {
+    return g.tomorrow ? "📅 До кінця завтрашнього дня відключень за графіком немає" : "📅 Сьогодні відключень за графіком більше немає";
+  }
+  let j = i;
+  while (j < g.h.length && g.h[j] === "-") j++;
+  return `📅 Наступне відключення за графіком: ${spanFrom(i, j)}`;
+}
+
+export function svitloText(ev, sched, offSched, trial = false, lastDaysJson = null) {
   const head = trial ? `🧪 <i>Пробний режим — так побачать мешканці:</i>\n\n` : "";
   if (!ev.on) {
     let line = "";
-    if (sched?.kind === "-") line = `За графіком: відключення ${range(sched.from, sched.to)}`;
-    else if (sched?.kind === "?") line = `За графіком: можливе відключення ${range(sched.from, sched.to)}`;
-    else if (sched?.kind === "+") line = `За графіком світло мало бути до ${untilTime(sched.to)}`;
-    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)}</b> · Світлобот` + (line ? `\n${line}` : "");
+    if (sched?.kind === "-") line = `📅 За графіком світла не буде до ${untilTime(sched.to)} (відключення ${range(sched.from, sched.to)})`;
+    else if (sched?.kind === "?") line = `📅 За графіком можливе відключення ${range(sched.from, sched.to)}`;
+    else if (sched?.kind === "+") line = `📅 За графіком світло мало бути до ${untilTime(sched.to)} — це відключення поза графіком`;
+    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} — ${SVITLO_SRC}</b>` + (line ? `\n${line}` : "");
   }
-  const parts = [];
-  if (ev.dur != null) parts.push(`Не було ${fmtLeft(ev.dur)}`);
-  if (offSched?.kind === "-" || offSched?.kind === "?") parts.push(`за графіком відключення до ${untilTime(offSched.to)}`);
-  else if (offSched?.kind === "+") parts.push("за графіком відключення не було");
-  return head + `🟢 <b>Світло з'явилося о ${hmMin(ev.minute)}</b> · Світлобот` + (parts.length ? `\n${parts.join(" · ")}` : "");
+  const lines = [`🟢 <b>Світло з'явилося о ${hmMin(ev.minute)} — ${SVITLO_SRC}</b>`];
+  if (ev.dur != null) lines.push(`⏱ Світла не було ${fmtLeft(ev.dur)}`);
+  const next = lastDaysJson ? nextOutageLine(lastDaysJson, ev.date, ev.minute) : "";
+  if (next) lines.push(next);
+  return head + lines.join("\n");
 }
 
 export const SVITLO_INTRO =
-  "💡 <b>Нове для нашого будинку: фактичні дані про світло</b>\n\n" +
-  "Тепер бот повідомлятиме, коли світло реально зникає і з'являється — не лише за графіком.\n\n" +
-  `Дані беруться зі Світлобота сусіднього будинку (вул. ${SVITLO.label}): він вимикається одночасно з нами, ` +
-  "але зрідка може помилятися — наприклад, якщо в сусідів зламається пристрій.";
+  `💡 <b>Нове для мешканців ${SVITLO.street}, ${SVITLO.house}</b>\n\n` +
+  "Бот тепер повідомлятиме, коли світло в будинку реально зникає і з'являється — а не лише за графіком.\n\n" +
+  `Звідки дані: поруч, на вул. ${SVITLO.label}, працює Світлобот — пристрій, який автоматично фіксує наявність світла. ` +
+  "Кілька днів ми порівнювали його дані з нашим будинком: світло там зникає і з'являється одночасно з нами, " +
+  "з різницею в 1–2 хвилини.\n\n" +
+  "Що варто знати:\n" +
+  "• функція працює в тестовому режимі, тож можливі неточності;\n" +
+  "• повідомлення приходять із запізненням до кількох хвилин;\n" +
+  "• це дані сусіднього будинку — якщо там виникне окрема аварія або зламається пристрій, повідомлення може бути хибним;\n" +
+  "• вночі (00:00–07:00) повідомлення приходять без звуку;\n" +
+  "• якщо вимкнете ці повідомлення кнопкою нижче, повернути їх можна командою /svitlo.";
 const SVITLO_MUTE_KB = { inline_keyboard: [[{ text: "🔕 Не надсилати такі повідомлення", callback_data: "sv:mute" }]] };
 
 const svitloLive = async (env) => (await getMeta(env, "svitlo_live")) === "1";
@@ -1003,12 +1035,31 @@ export async function svitloFact(env, user) {
   return { on: sv.on, ...sv.ev };
 }
 
-export function factLine(fact, now = new Date()) {
-  const today = kyivNow(now).date;
-  const when = fact.date === today ? hmMin(fact.minute) : `${fact.date.slice(8, 10)}.${fact.date.slice(5, 7)}, ${hmMin(fact.minute)}`;
-  return fact.on
-    ? `🟢 <b>Зараз світло є</b> — з ${when} (Світлобот)`
-    : `🔴 <b>Зараз світла немає</b> — з ${when} (Світлобот)`;
+// «Коли світло?» за фактом Світлобота: перший рядок — факт і джерело, другий — що каже графік
+export function factText(fact, lastDaysJson, now = new Date()) {
+  const k = kyivNow(now);
+  const when = fact.date === k.date ? hmMin(fact.minute) : `${fact.date.slice(8, 10)}.${fact.date.slice(5, 7)}, ${hmMin(fact.minute)}`;
+  const head = fact.on
+    ? `🟢 <b>Світло є з ${when} — ${SVITLO_SRC}</b>`
+    : `🔴 <b>Світла немає з ${when} — ${SVITLO_SRC}</b>`;
+  const g = svitloHalves(lastDaysJson, k.date);
+  if (!g) return head;
+  const i = Math.floor(k.minute / 30);
+  const ch = g.h[i];
+  let a = i, b = i;
+  while (a > 0 && g.h[a - 1] === ch) a--;
+  while (b < g.h.length && g.h[b] === ch) b++;
+  const left = fmtLeft(b * 30 - k.minute);
+  const end = b >= g.h.length;
+  let line;
+  if (ch === "?") line = `📅 За графіком можливе відключення до ${untilTime(b)}`;
+  else if (fact.on && ch === "+")
+    line = end ? "📅 За графіком світло до кінця доби" : `📅 За графіком вимкнуть о ${hhmm(b)}${b > 48 ? " завтра" : ""} — через ${left}`;
+  else if (!fact.on && ch === "-")
+    line = end ? "📅 За графіком світла не буде до кінця доби" : `📅 За графіком дадуть о ${hhmm(b)}${b > 48 ? " завтра" : ""} — через ${left}`;
+  else if (fact.on && ch === "-") line = `📅 За графіком мали вимкнути о ${hhmm(a)} — можуть вимкнути будь-якої миті`;
+  else line = `📅 За графіком світло мало бути до ${untilTime(b)} — це відключення поза графіком`;
+  return `${head}\n${line}`;
 }
 
 const SVITLO_ALERT_AFTER = 5; // невдач поспіль (~10 хв) до попередження адміну
@@ -1090,10 +1141,10 @@ async function onSvitlo(env) {
       targets = (await svitloRecipients(env)).map((u) => {
         const s1 = scheduleAt(u.last_days, last.date, last.minute);
         const s0 = prev?.off ? scheduleAt(u.last_days, prev.off.date, prev.off.minute) || prev.offSched : prev?.offSched;
-        return { id: u.chat_id, text: svitloText(last, s1, s0), extra: { ...opt, reply_markup: SVITLO_MUTE_KB } };
+        return { id: u.chat_id, text: svitloText(last, s1, s0, false, u.last_days), extra: { ...opt, reply_markup: SVITLO_MUTE_KB } };
       });
     } else {
-      targets = [{ id: env.ADMIN_CHAT_ID, text: svitloText(last, sched, offSched, true), extra: opt }];
+      targets = [{ id: env.ADMIN_CHAT_ID, text: svitloText(last, sched, offSched, true, admin?.last_days), extra: opt }];
     }
     let ok = 0;
     let temp = 0;
