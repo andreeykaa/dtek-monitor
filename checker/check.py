@@ -747,10 +747,14 @@ END_LINE = {"екстрені": "Екстрені відключення ска�
 
 def banner_quote(text: str) -> str:
     """Суть оголошення: без «Шановні клієнти!» і кінцевого «Будь ласка, …»."""
-    t = re.sub(r"\s+", " ", text or "").strip()
+    t = re.sub(r"[\u200b-\u200d\u2060\ufeff]", "", text or "")  # невидимі символи з сайту
+    t = re.sub(r"\s+", " ", t).strip()
     t = re.sub(r"^Шановні клієнти!\s*", "", t)
     t = re.sub(r"\s*Будь ласка,.*$", "", t)
-    return t.strip()
+    # щоденна фраза «… діють стабілізаційні відключення …» — не суть оголошення, якщо є щось інше
+    parts = [x for x in re.split(r"(?<=[.!])\s+", t.strip()) if x]
+    rest = [x for x in parts if "діють стабілізаційні" not in x.lower()]
+    return " ".join(rest or parts).strip()
 
 
 def now_status(days, now):
@@ -777,7 +781,7 @@ def now_status(days, now):
 
 def banner_messages(prev_mode, mode, text, status, prev_kind=None):
     """-> [(кому: 'all'|'admin', html)]"""
-    q = html.escape(banner_quote(text))
+    q = html.escape(banner_quote(text), quote=False)
     st = f"Зараз за графіком: {status}." if status else ""
     if mode == "unknown":
         return [("admin", f"❓ ДТЕК змінив банер на сайті, і я не розпізнав тип:\n\n«{html.escape(text)}»\n\n"
@@ -786,13 +790,12 @@ def banner_messages(prev_mode, mode, text, status, prev_kind=None):
         return [("all", f"<b>{START_TITLE[outage_kind(text)]}</b>\n\nДТЕК: «{q}»\n\n"
                         "Попередження за графіком на цей час вимкнено. Повідомлю, коли графіки знову діятимуть.")]
     if mode == "accident":
-        return [("all", f"⚠️ <b>Аварія в мережі</b>\n\nДТЕК: «{q}»")]
+        return [("all", f"⚠️ <b>Аварія в мережі — за даними сайту ДТЕК</b>\n«{q}»")]
     if mode == "normal" and prev_mode == "emergency":
         body = " ".join(x for x in (END_LINE.get(prev_kind, ""), st) if x)
         return [("all", "✅ <b>Графіки знову діють</b>" + (f"\n\n{body}" if body else ""))]
     if mode == "normal" and prev_mode == "accident":
-        return [("all", "✅ <b>Аварію в мережі завершено</b>\n\nУ районах, де графіки не діяли, вони знову діють."
-                        + (f" {st}" if st else ""))]
+        return [("all", "✅ <b>Аварію в мережі завершено — за даними сайту ДТЕК</b>\n📅 Графіки знову діють в усіх районах")]
     return []
 
 

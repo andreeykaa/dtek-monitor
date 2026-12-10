@@ -497,12 +497,20 @@ class BannerTest(unittest.TestCase):
         self.run_at(14, 0)
         self.banner = ACCID
         self.run_at(14, 10)
-        self.assertIn("⚠️ Аварія в мережі", self.texts(self.ADMIN)[0])
-        self.assertIn("Тут графіки не діють.»", self.texts(self.ADMIN)[0])
+        self.assertIn("⚠️ Аварія в мережі — за даними сайту ДТЕК\n«Через аварію в мережі знеструмлені частково "
+                      "Солом'янський, Оболонський райони. Тут графіки не діють.»", self.texts(self.ADMIN)[0])
         self.banner = NORMAL2
         self.run_at(14, 20)
-        self.assertIn("✅ Аварію в мережі завершено", self.texts(self.ADMIN)[0])
-        self.assertIn("Зараз за графіком: 🔴 світла немає до 18:00.", self.texts(self.ADMIN)[0])
+        self.assertIn("✅ Аварію в мережі завершено — за даними сайту ДТЕК\n📅 Графіки знову діють в усіх районах",
+                      self.texts(self.ADMIN)[0])
+
+    def test_quote_cleanup(self):
+        t = ("Шановні клієнти! \u200bЗа наказом НЕК Укренерго сьогодні діють стабілізаційні відключення "
+             "електроенергії. Через аварію в мережі знеструмлений частково Деснянський район. Тут графіки не діють.")
+        self.assertEqual(check.banner_quote(t),
+                         "Через аварію в мережі знеструмлений частково Деснянський район. Тут графіки не діють.")
+        self.assertEqual(check.banner_quote(EMERG), "За наказом НЕК Укренерго введені екстрені відключення "
+                         "електроенергії. Графіки відключень при цьому не діють.")
 
     def test_unknown_only_admin_mode_kept(self):
         self.banner = EMERG
