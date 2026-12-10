@@ -970,7 +970,14 @@ function svitloHalves(lastDaysJson, date) {
 export function nextOutageLine(lastDaysJson, date, minute) {
   const g = svitloHalves(lastDaysJson, date);
   if (!g) return "";
-  let i = Math.floor(minute / 30) + 1;
+  const cur = Math.floor(minute / 30);
+  if (g.h[cur] === "-") {
+    // світло дали посеред відключення за графіком
+    let b = cur;
+    while (b < g.h.length && g.h[b] === "-") b++;
+    return `📅 За графіком відключення до ${untilTime(b)} — світло дали раніше, можуть знову вимкнути`;
+  }
+  let i = cur + 1;
   while (i < g.h.length && g.h[i] !== "-") i++;
   if (i >= g.h.length) {
     return g.tomorrow ? "📅 До кінця завтрашнього дня відключень за графіком немає" : "📅 Сьогодні відключень за графіком більше немає";
@@ -1057,7 +1064,13 @@ export function factText(fact, lastDaysJson, now = new Date()) {
     line = end ? "📅 За графіком світло до кінця доби" : `📅 За графіком вимкнуть о ${hhmm(b)}${b > 48 ? " завтра" : ""} — через ${left}`;
   else if (!fact.on && ch === "-")
     line = end ? "📅 За графіком світла не буде до кінця доби" : `📅 За графіком дадуть о ${hhmm(b)}${b > 48 ? " завтра" : ""} — через ${left}`;
-  else if (fact.on && ch === "-") line = `📅 За графіком мали вимкнути о ${hhmm(a)} — можуть вимкнути будь-якої миті`;
+  else if (fact.on && ch === "-") {
+    // світло з'явилося вже після початку відключення за графіком — його дали раніше; інакше відключення запізнюється
+    const returnedEarly = fact.date === k.date && fact.minute >= a * 30;
+    line = returnedEarly
+      ? `📅 За графіком відключення до ${untilTime(b)} — світло дали раніше, можуть знову вимкнути`
+      : `📅 За графіком мали вимкнути о ${hhmm(a)} — можуть вимкнути будь-якої миті`;
+  }
   else line = `📅 За графіком світло мало бути до ${untilTime(b)} — це відключення поза графіком`;
   return `${head}\n${line}`;
 }
