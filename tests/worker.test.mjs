@@ -6,7 +6,7 @@ import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow, parseSvitlo, scheduleAt, svitloText, SVITLO_CRON } from "../worker/src/index.js";
+import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow, parseSvitlo, scheduleAt, svitloText, factText, SVITLO_CRON } from "../worker/src/index.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
 const ADMIN = 42;
@@ -641,6 +641,25 @@ describe("Світлобот (пробний режим)", () => {
     const sv = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo'").get().value);
     assert.deepEqual(sv.ev, { date: "2026-12-06", minute: 20 * 60 + 41 });
     assert.equal(sent.length, 0);
+  });
+
+  test("світло дали посеред відключення за графіком — повідомлення і «Коли світло?»", () => {
+    const h = Array.from({ length: 24 }, (_, i) => (i >= 13 && i < 19 ? "no" : i === 19 ? "first" : "yes"));
+    const days = JSON.stringify({ "2026-12-10": h }); // відключення 13:00–19:30
+    const on = { on: true, date: "2026-12-10", minute: 14 * 60 + 39, dur: 92 };
+    assert.match(
+      plain({ text: svitloText(on, null, null, false, days) }),
+      /⏱ Світла не було 1 год 32 хв\n📅 За графіком відключення до 19:30 — світло дали раніше, можуть знову вимкнути$/
+    );
+    const at = (hh, mm) => new Date(Date.UTC(2026, 11, 10, hh - 2, mm));
+    assert.match(
+      plain({ text: factText({ on: true, date: "2026-12-10", minute: 14 * 60 + 39 }, days, at(14, 45)) }),
+      /📅 За графіком відключення до 19:30 — світло дали раніше, можуть знову вимкнути/
+    );
+    assert.match(
+      plain({ text: factText({ on: true, date: "2026-12-10", minute: 8 * 60 + 12 }, days, at(13, 20)) }),
+      /📅 За графіком мали вимкнути о 13:00 — можуть вимкнути будь-якої миті/
+    );
   });
 
   test("звичайний cron не чіпає Світлобот", async () => {
