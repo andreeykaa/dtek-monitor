@@ -1456,6 +1456,12 @@ async function onSvitloSource(env, src) {
     off: last.on ? null : { date: last.date, minute: last.minute },
     ev: { date: last.date, minute: last.minute },
   };
+  // стан не змінився (між опитуваннями проскочило коротке «зникло/з'явилося», про яке ми не сповіщали) —
+  // зберігаємо час останньої зміни, яку бачили мешканці, а не час блимання
+  if (prev && prev.on === last.on && prev.ev) {
+    next.ev = prev.ev;
+    next.off = prev.off ?? next.off;
+  }
   // надсилаємо лише першого разу і лише при зміні стану
   if (prev && prev.on !== last.on) {
     const quiet = kyivNow().minute < 7 * 60;

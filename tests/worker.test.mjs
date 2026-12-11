@@ -588,6 +588,20 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(last().text, /✅ Канал Світлобота \(просп\. Голосіївський, 7\) знову читається \(перерва \d+ хв\)/);
   });
 
+  test("коротке блимання між опитуваннями — без повідомлення і час «є з» не змінюється", async () => {
+    page = OFF + ON; // світло є з 20:41
+    await svitlo();
+    const OFF2 = post(256, "2026-12-06T19:10:00+00:00", "🔴 21:06 Світло зникло", "🕓 Воно було 25хв");
+    const ON2 = post(257, "2026-12-06T19:13:00+00:00", "🟢 21:09 Світло з&#39;явилося", "🕓 Його не було 3хв");
+    page = OFF + ON + OFF2 + ON2; // обидва пости потрапили між двома опитуваннями
+    await svitlo();
+    assert.equal(sent.length, 0);
+    const sv = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo:svitlobot_Holosiivska4'").get().value);
+    assert.equal(sv.id, 257);
+    assert.equal(sv.on, true);
+    assert.equal(sv.ev.minute, 20 * 60 + 41);
+  });
+
   test("сторінка без повідомлень про світло — своя причина", async () => {
     page = "<html>інший формат</html>";
     for (let i = 0; i < 5; i++) await svitlo();
