@@ -866,26 +866,34 @@ def broadcast_only(db, users) -> None:
 def worker_report(db, now):
     """Рядки в журнал GitHub про роботу воркера (Світлобот, помилки Telegram) — щоб бачити причину без запитів у базу."""
     rows = {r["key"]: r["value"] for r in db.q(
-        "SELECT key, value FROM meta WHERE key IN ('svitlo_status', 'tg_error')")}
+        "SELECT key, value FROM meta WHERE key IN ('svitlo_sources', 'tg_error', 'sv_queue') OR key LIKE 'svitlo_status:%'")}
     hm_ = lambda iso: datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(KYIV).strftime("%H:%M")
     age = lambda iso: (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds() / 60
-    if "svitlo_status" in rows:
-        st = json.loads(rows["svitlo_status"])
+    for n, src in enumerate(json.loads(rows.get("svitlo_sources") or "[]"), 1):
+        tag = f"Світлобот {n} ({'мешканцям' if src.get('live') else 'пробний'})"
+        raw = rows.get(f"svitlo_status:{src['id']}")
+        if not raw:
+            log(f"{tag}: стану ще немає")
+            continue
+        st = json.loads(raw)
         if age(st["at"]) > 6:
-            log(f"Світлобот: воркер не оновлював стан з {hm_(st['at'])} — можливо, не запускається")
+            log(f"{tag}: воркер не оновлював стан з {hm_(st['at'])} — можливо, не запускається")
         elif st.get("ok"):
             sent = st.get("sent") or {}
-            cnt = f" {sent['n']} з {sent['of']}" if "of" in sent else ""
-            who = "мешканцям" if sent.get("live") else "адміну (пробний режим)"
-            sent_s = (f"надіслано {who}{cnt} ✓" if sent.get("ok") else
-                      f"надіслано {who}{cnt}, частина не дійшла (помилка {sent.get('error')})" if sent.get("n") else
-                      f"НЕ надіслано (помилка {sent.get('error')}){', повтор на наступному запуску' if sent.get('retry') else ''}")
+            cnt = f" {sent.get('n', 0)} з {sent['of']}" if "of" in sent else ""
+            q = f", у черзі {sent['queued']}" if sent.get("queued") else ""
+            sent_s = (f"надіслано{cnt} ✓" if sent.get("ok") else
+                      f"надіслано{cnt}{q}" if sent.get("n") else
+                      f"НЕ надіслано{cnt}{', повтор із черги' if sent.get('retry') or sent.get('queued') else ''}")
             same = sent.get("id") == st.get("post")
-            log(f"Світлобот: читання ок ({hm_(st['at'])}), останній пост №{st.get('post')} — "
+            log(f"{tag}: читання ок ({hm_(st['at'])}), останній пост №{st.get('post')} — "
                 f"{'світло є' if st.get('on') else 'світла немає'} з {st.get('event')}"
                 + (f", {sent_s}" if same else ", повідомлення по ньому не потрібне"))
         else:
-            log(f"Світлобот: не вдається прочитати канал ({st.get('fails')} раз поспіль): {st.get('reason')}")
+            log(f"{tag}: не вдається прочитати канал ({st.get('fails')} раз поспіль): {st.get('reason')}")
+    q = json.loads(rows.get("sv_queue") or "[]")
+    if q:
+        log(f"Світлобот: у черзі на надсилання {len(q)} повідомлень")
     if "tg_error" in rows:
         e = json.loads(rows["tg_error"])
         if age(e["at"]) <= 11:
@@ -896,51 +904,48 @@ SVITLO_FRESH_MIN = 10
 SVITLO_MUTE_KB = {"inline_keyboard": [[{"text": "🔕 Не надсилати такі повідомлення", "callback_data": "sv:mute"}]]}
 
 
-def svitlo_intro_new(label):
-    """Знайомство зі Світлоботом для нового користувача з адресою, до якої його підключено."""
-    return ("💡 <b>Для вашого будинку є фактичні дані про світло</b>\n\n"
-            "Бот повідомлятиме, коли світло в будинку реально зникає і з'являється — а не лише за графіком.\n\n"
-            f"Звідки дані: поруч, на вул. {html.escape(label)}, працює Світлобот — пристрій, який автоматично "
-            "фіксує наявність світла. Кілька днів ми порівнювали його дані з вашим будинком: світло там зникає "
-            "і з'являється одночасно, з різницею в 1–2 хвилини.\n\n"
-            "Що варто знати:\n"
-            "• функція працює в тестовому режимі, тож можливі неточності;\n"
-            "• повідомлення приходять із запізненням до кількох хвилин;\n"
-            "• це дані сусіднього будинку — якщо там виникне окрема аварія або зламається пристрій, "
-            "повідомлення може бути хибним;\n"
-            "• вночі (00:00–07:00) повідомлення приходять без звуку;\n"
-            "• якщо вимкнете ці повідомлення кнопкою нижче, повернути їх можна командою /svitlo.")
+def svitlo_sources(db):
+    """Джерела Світлобота (налаштовує воркер) разом зі станом: [{..., 'status', 'state'}]"""
+    rows = {r["key"]: r["value"] for r in db.q(
+        "SELECT key, value FROM meta WHERE key = 'svitlo_sources' OR key LIKE 'svitlo_status:%' OR key LIKE 'svitlo:%'")}
+    out = []
+    for src in json.loads(rows.get("svitlo_sources") or "[]"):
+        src = dict(src)
+        src["status"] = json.loads(rows.get(f"svitlo_status:{src['id']}") or "null")
+        src["state"] = json.loads(rows.get(f"svitlo:{src['id']}") or "null")
+        out.append(src)
+    return out
+
+
+def _flags(db, prefix):
+    return {int(r["key"].split(":", 1)[1]) for r in db.q(
+        "SELECT key FROM meta WHERE key LIKE ? AND value = '1'", prefix + "%")}
 
 
 def svitlo_target(db):
-    """Адреса, для якої Світлобот увімкнено мешканцям: {'street','house','label','muted','intro'} або None
-    (на відміну від svitlo_fact — не залежить від свіжості даних)."""
-    rows = {r["key"]: r["value"] for r in db.q(
-        "SELECT key, value FROM meta WHERE key IN ('svitlo_live', 'svitlo_status') "
-        "OR key LIKE 'svitlo_mute:%' OR key LIKE 'svitlo_intro:%'")}
-    if rows.get("svitlo_live") != "1" or "svitlo_status" not in rows:
+    """Для знайомства нових мешканців: {(street, house): src}, muted, intro — або None, якщо джерел для мешканців немає."""
+    live = [s for s in svitlo_sources(db) if s.get("live")]
+    if not live:
         return None
-    st = json.loads(rows["svitlo_status"])
-    if not st.get("street"):
-        return None
-    ids = lambda pfx: {int(k.split(":", 1)[1]) for k, v in rows.items() if k.startswith(pfx) and v == "1"}
-    return {"street": st["street"], "house": st["house"], "label": st.get("label") or "",
-            "muted": ids("svitlo_mute:"), "intro": ids("svitlo_intro:")}
+    by_addr = {(t["street"], t["house"]): s for s in live for t in s["targets"]}
+    return {"by_addr": by_addr, "muted": _flags(db, "svitlo_mute:"), "intro": _flags(db, "svitlo_intro:")}
 
 
 def svitlo_fact(db, now):
-    """Фактичний стан зі Світлобота (якщо ввімкнено для мешканців і дані свіжі):
-    {'street', 'house', 'on', 'muted': {chat_id}} або None."""
-    rows = {r["key"]: r["value"] for r in db.q(
-        "SELECT key, value FROM meta WHERE key IN ('svitlo_live', 'svitlo_status', 'svitlo') OR key LIKE 'svitlo_mute:%'")}
-    if rows.get("svitlo_live") != "1" or "svitlo_status" not in rows or "svitlo" not in rows:
+    """Фактичний стан для адрес (джерела для мешканців зі свіжими даними): {(street, house): on}, muted — або None."""
+    facts = {}
+    for s in svitlo_sources(db):
+        st, sv = s["status"], s["state"]
+        if not s.get("live") or not st or not sv or not st.get("ok"):
+            continue
+        at = datetime.fromisoformat(st["at"].replace("Z", "+00:00"))
+        if (now - at).total_seconds() > SVITLO_FRESH_MIN * 60:
+            continue
+        for t in s["targets"]:
+            facts[(t["street"], t["house"])] = bool(sv.get("on"))
+    if not facts:
         return None
-    st, sv = json.loads(rows["svitlo_status"]), json.loads(rows["svitlo"])
-    at = datetime.fromisoformat(st["at"].replace("Z", "+00:00"))
-    if not st.get("ok") or (now - at).total_seconds() > SVITLO_FRESH_MIN * 60 or not st.get("street"):
-        return None
-    muted = {int(k.split(":", 1)[1]) for k, v in rows.items() if k.startswith("svitlo_mute:") and v == "1"}
-    return {"street": st["street"], "house": st["house"], "on": bool(sv.get("on")), "muted": muted}
+    return {"by_addr": facts, "muted": _flags(db, "svitlo_mute:")}
 
 
 def main() -> int:
@@ -1052,9 +1057,10 @@ def main() -> int:
                 if u["warn"] is None:  # перша реєстрація — один раз пропонуємо попередження
                     outbox[cid].append((OFFER_TEXT, OFFER_KEYBOARD))
                 # адреса з увімкненим Світлоботом — один раз знайомимо
-                if (sv_target and street == sv_target["street"] and key == sv_target["house"]
-                        and cid not in sv_target["muted"] and cid not in sv_target["intro"]):
-                    outbox[cid].append((svitlo_intro_new(sv_target["label"]), SVITLO_MUTE_KB))
+                sv_src = sv_target["by_addr"].get((street, key)) if sv_target else None
+                if (sv_src and sv_src.get("introNew") and cid not in sv_target["muted"]
+                        and cid not in sv_target["intro"]):
+                    outbox[cid].append((sv_src["introNew"], SVITLO_MUTE_KB))
                     sv_intro_new.append(cid)
             else:
                 outbox[cid] = [(f"✅ Адресу знайдено: {html.escape(street)}, {html.escape(key)}\n\n"
@@ -1106,8 +1112,8 @@ def main() -> int:
         # ---------- попередження за 30 хв до перемикання (якщо ввімкнено)
         if u["warn"] == 1:
             last = u["warned"] or ""
-            fact_on = (sv_fact["on"] if sv_fact and u["street"] == sv_fact["street"]
-                       and u["house"] == sv_fact["house"] and cid not in sv_fact["muted"] else None)
+            fact_on = (sv_fact["by_addr"].get((u["street"], u["house"]))
+                       if sv_fact and cid not in sv_fact["muted"] else None)
             for t, state, end_idx, total, mins in upcoming_switches(days, now):
                 key = t.strftime("%Y-%m-%dT%H:%M")
                 if key <= last:
