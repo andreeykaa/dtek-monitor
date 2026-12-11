@@ -1065,11 +1065,27 @@ export function factText(fact, lastDaysJson, now = new Date()) {
   else if (!fact.on && ch === "-")
     line = end ? "📅 За графіком світла не буде до кінця доби" : `📅 За графіком дадуть о ${hhmm(b)}${b > 48 ? " завтра" : ""} — через ${left}`;
   else if (fact.on && ch === "-") {
+    // початок відключення може бути ще вчора — дивимось і вчорашній графік
+    if (a === 0) {
+      const days = JSON.parse(lastDaysJson || "{}");
+      const y = new Date(`${k.date}T12:00:00Z`);
+      y.setUTCDate(y.getUTCDate() - 1);
+      const yesterday = days[y.toISOString().slice(0, 10)];
+      if (yesterday) {
+        const yh = halvesOf(yesterday);
+        while (a > -48 && yh[48 + a - 1] === "-") a--;
+      }
+    }
     // світло з'явилося вже після початку відключення за графіком — його дали раніше; інакше відключення запізнюється
-    const returnedEarly = fact.date === k.date && fact.minute >= a * 30;
+    const factAbs =
+      fact.date === k.date ? fact.minute : nextDate(fact.date) === k.date ? fact.minute - 1440 : -Infinity;
+    const returnedEarly = factAbs >= a * 30;
+    const cross = a < 0 || b > 48;
+    const from = a < 0 ? `${hhmm(a + 48)} учора` : `${hhmm(a)}${cross ? " сьогодні" : ""}`;
+    const to = b > 48 ? `${hhmm(b)} завтра` : `${b === 48 ? "24:00" : hhmm(b)}${cross && b < 48 ? " сьогодні" : ""}`;
     line = returnedEarly
       ? `📅 За графіком відключення до ${untilTime(b)} — світло дали раніше, можуть знову вимкнути`
-      : `📅 За графіком мали вимкнути о ${hhmm(a)} — можуть вимкнути будь-якої миті`;
+      : `📅 За графіком відключення з ${from} до ${to}, але світло поки не вимикали — можуть вимкнути будь-якої миті`;
   }
   else line = `📅 За графіком світло мало бути до ${untilTime(b)} — це відключення поза графіком`;
   return `${head}\n${line}`;
