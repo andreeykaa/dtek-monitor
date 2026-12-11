@@ -279,13 +279,32 @@ describe("адмін: /broadcast і /stats", () => {
     addActive(1);
     addActive(2, { house: "9" });
     await msg(ADMIN, "/broadcast_house Для сусідів");
+    const kb = last().reply_markup.inline_keyboard;
+    assert.match(last().text, /Якому будинку/);
+    const i = kb.findIndex((r) => r[0].text === "просп. Голосіївський, 7 — 2");
+    assert.ok(i >= 0);
+    assert.ok(kb.some((r) => r[0].text === "просп. Голосіївський, 9 — 1"));
+    await tap(ADMIN, kb[i][0].callback_data);
     assert.match(plain(last()), /2 активних користувачів з адресою просп\. Голосіївський, 7/);
     await tap(ADMIN, "bc:send");
     const bc = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'broadcast'").get().value);
     assert.deepEqual(bc.to, { street: "просп. Голосіївський", house: "7" });
     assert.match(bc.html, /Для сусідів/);
     await msg(1, "/broadcast_house привіт");
-    assert.doesNotMatch(last().text, /побачать/);
+    assert.doesNotMatch(last().text, /побачать|Якому/);
+  });
+  test("розсилка будинку: спершу будинок, потім текст", async () => {
+    addActive(ADMIN);
+    addActive(2, { house: "9" });
+    await msg(ADMIN, "/broadcast_house");
+    const kb = last().reply_markup.inline_keyboard;
+    await tap(ADMIN, kb.find((r) => r[0].text.startsWith("просп. Голосіївський, 9"))[0].callback_data);
+    assert.match(last().text, /Надішліть текст повідомлення/);
+    await msg(ADMIN, "Вода буде з 12:00");
+    assert.match(plain(last()), /1 активних користувачів з адресою просп\. Голосіївський, 9:[\s\S]*Вода буде з 12:00/);
+    await tap(ADMIN, "bc:send");
+    const bc = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'broadcast'").get().value);
+    assert.deepEqual(bc.to, { street: "просп. Голосіївський", house: "9" });
   });
   test("/stats рахує стани", async () => {
     addActive(ADMIN, { warn: 1 });
@@ -523,7 +542,7 @@ describe("Світлобот (пробний режим)", () => {
     await svitlo();
     assert.equal(sent.length, 1);
     assert.equal(String(sent[0].chat_id), String(ADMIN));
-    assert.match(plain(sent[0]), /Пробний режим — так побачать мешканці:\n\n🔴 Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Голосіївська, 4\)/);
+    assert.match(plain(sent[0]), /Пробний режим \(просп\. Голосіївський, 7\) — так побачать мешканці:\n\n🔴 Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Голосіївська, 4\)/);
     await svitlo();
     assert.equal(sent.length, 1); // без повторів
   });
@@ -541,7 +560,7 @@ describe("Світлобот (пробний режим)", () => {
   test("«з'явилося» бере графік за поточною групою, а не тією, що була при зникненні", async () => {
     page = OFF;
     await svitlo(); // перший запуск — запам'ятали «зникло о 16:34»
-    db.prepare("UPDATE meta SET value = ? WHERE key = 'svitlo'").run(
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'svitlo:svitlobot_Holosiivska4'").run(
       JSON.stringify({ id: 254, on: false, off: { date: "2026-12-06", minute: 16 * 60 + 34 },
         offSched: { kind: "-", from: 33, to: 41 } }) // стара група: до 20:30
     );
@@ -566,7 +585,7 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(alerts[0].text, /Причина: Telegram відповідає помилкою 500\./);
     page = ON;
     await svitlo();
-    assert.match(last().text, /✅ Канал Світлобота знову читається \(перерва \d+ хв\)/);
+    assert.match(last().text, /✅ Канал Світлобота \(просп\. Голосіївський, 7\) знову читається \(перерва \d+ хв\)/);
   });
 
   test("сторінка без повідомлень про світло — своя причина", async () => {
@@ -582,7 +601,7 @@ describe("Світлобот (пробний режим)", () => {
     tgFail = 3; // усі 3 спроби цього запуску невдалі
     await svitlo();
     assert.equal(sent.length, 0);
-    const st = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo_status'").get().value);
+    const st = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo_status:svitlobot_Holosiivska4'").get().value);
     assert.equal(st.sent.retry, true);
     assert.equal(JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'tg_error'").get().value).status, 502);
     tgFail = 1; // наступний запуск: перша спроба невдала, друга — успішна
@@ -601,6 +620,7 @@ describe("Світлобот (пробний режим)", () => {
     await msg(5, "/svitlo_on");
     assert.equal(sent.length, 0); // не адмін — нічого
     await msg(ADMIN, "/svitlo_on");
+    await tap(ADMIN, "svon:svitlobot_Holosiivska4");
     const intro = sent.filter((m) => /Нове для мешканців просп\. Голосіївський, 7/.test(m.text));
     assert.deepEqual(intro.map((m) => String(m.chat_id)).sort(), [String(ADMIN), "5"]);
     assert.equal(intro[0].reply_markup.inline_keyboard[0][0].callback_data, "sv:mute");
@@ -629,6 +649,7 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(last().text, /знову ввімкнено/);
 
     await msg(ADMIN, "/svitlo_off");
+    await tap(ADMIN, "svoff:svitlobot_Holosiivska4");
     assert.match(last().text, /вимкнено/);
     await msg(ADMIN, BTN_NOW_TEXT);
     assert.doesNotMatch(plain(last()), /Світлобот/);
@@ -638,7 +659,7 @@ describe("Світлобот (пробний режим)", () => {
     page = OFF + ON;
     db.prepare("INSERT INTO meta (key, value) VALUES ('svitlo', ?)").run(JSON.stringify({ id: 255, on: true }));
     await svitlo();
-    const sv = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo'").get().value);
+    const sv = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo:svitlobot_Holosiivska4'").get().value);
     assert.deepEqual(sv.ev, { date: "2026-12-06", minute: 20 * 60 + 41 });
     assert.equal(sent.length, 0);
   });
@@ -676,11 +697,74 @@ describe("Світлобот (пробний режим)", () => {
     );
   });
 
+  test("тривалість з днями", () => {
+    const p = post(300, "2026-12-11T14:37:00+00:00", "🔴 16:33 Світло зникло", "🕓 Воно було 1д 2год 17хв");
+    assert.equal(parseSvitlo(p)[0].dur, 24 * 60 + 2 * 60 + 17);
+  });
+
+  test("друге джерело «у цьому будинку»: /svitlo_add, пробний режим, тексти, черга понад ліміт", async () => {
+    db.prepare("UPDATE users SET street = 'просп. Голосіївський', house = '7' WHERE chat_id = ?").run(ADMIN);
+    const hours = JSON.stringify({ "2026-12-06": Array(24).fill("yes") });
+    for (let i = 0; i < 45; i++) {
+      db.prepare("INSERT INTO users (chat_id, state, street, house, last_days) VALUES (?, 'active', 'вул. Ващенка Григорія', '3', ?)").run(1000 + i, hours);
+    }
+    page = `<meta property="og:title" content="СвітлоБот ⚡ Ващенка 3">` + ON;
+    await msg(ADMIN, "/svitlo_add https://t.me/svitlobot_neurohome");
+    assert.match(last().text, /СвітлоБот ⚡ Ващенка 3/);
+    const kb = last().reply_markup.inline_keyboard;
+    await tap(ADMIN, kb.find((r) => r[0].text.startsWith("вул. Ващенка Григорія, 3"))[0].callback_data);
+    await tap(ADMIN, "svk:same");
+    assert.match(plain(last()), /Джерело додано в пробному режимі/);
+    await msg(ADMIN, "/svitlo_list");
+    assert.match(plain(last()), /🧪 пробний режим · вул\. Ващенка Григорія, 3/);
+    assert.match(plain(last()), /🧪 пробний режим · просп\. Голосіївський, 7/); // перше джерело теж на місці
+
+    await svitlo(); // перший запуск обох джерел — лише запам'ятовують
+    sent = [];
+    page = OFF + ON + post(256, "2026-12-07T14:38:00+00:00", "🔴 16:34 Світло зникло", "🕓 Воно було 20год");
+    await svitlo();
+    const trial = sent.filter((m) => /Ващенка Григорія, 3\) — так побачать/.test(m.text));
+    assert.equal(trial.length, 1);
+    assert.match(plain(trial[0]), /🔴 Світло зникло о 16:34 — за даними Світлобота у вашому будинку/);
+    assert.equal(sent.filter((m) => Number(m.chat_id) >= 1000).length, 0); // мешканцям — нічого
+
+    sent = [];
+    await msg(ADMIN, "/svitlo_on");
+    const btn = last().reply_markup.inline_keyboard.find((r) => r[0].text.startsWith("вул. Ващенка"))[0].callback_data;
+    await tap(ADMIN, btn);
+    const intro = sent.filter((m) => /Нове для мешканців вул\. Ващенка Григорія, 3/.test(m.text));
+    assert.equal(intro.length, 30); // за раз — не більше 30
+    assert.match(intro[0].text, /у вашому будинку працює Світлобот/);
+    assert.doesNotMatch(intro[0].text, /сусіднього/);
+    assert.match(last().text, /Знайомство надіслано: 30 з 45 \(решта — протягом кількох хвилин\)/);
+    sent = [];
+    await svitlo(); // черга доходить на наступному запуску
+    assert.equal(sent.filter((m) => /Нове для мешканців/.test(m.text)).length, 15);
+
+    await msg(ADMIN, "/svitlo_remove");
+    const rm = last().reply_markup.inline_keyboard.find((r) => r[0].text.startsWith("вул. Ващенка"))[0].callback_data;
+    await tap(ADMIN, rm);
+    assert.match(last().text, /прибрано/);
+    await msg(ADMIN, "/svitlo_list");
+    assert.doesNotMatch(plain(last()), /Ващенка/);
+  });
+
+  test("сусіднє джерело: адреса Світлобота текстом", async () => {
+    db.prepare("INSERT INTO users (chat_id, state, street, house) VALUES (7, 'active', 'вул. Ващенка Григорія', '5')").run();
+    page = ON;
+    await msg(ADMIN, "/svitlo_add @svitlobot_neurohome");
+    await tap(ADMIN, last().reply_markup.inline_keyboard.find((r) => r[0].text.startsWith("вул. Ващенка Григорія, 5"))[0].callback_data);
+    await tap(ADMIN, "svk:near");
+    assert.match(last().text, /Надішліть адресу будинку, де стоїть Світлобот/);
+    await msg(ADMIN, "вул. Ващенка Григорія, 3");
+    assert.match(plain(last()), /сусідній: вул\. Ващенка Григорія, 3/);
+  });
+
   test("звичайний cron не чіпає Світлобот", async () => {
     page = ON;
     const waits = [];
     await worker.scheduled({ cron: "*/10 * * * *" }, env(), { waitUntil: (p) => waits.push(p) });
     await Promise.all(waits);
-    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'svitlo'").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 'svitlo%'").get().n, 0);
   });
 });

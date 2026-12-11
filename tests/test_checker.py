@@ -127,9 +127,10 @@ class CheckerTest(unittest.TestCase):
 
     def _svitlo_live(self, muted=()):
         at = DAY.astimezone(timezone.utc).isoformat()
-        rows = [("svitlo_live", "1"),
-                ("svitlo_status", json.dumps({"at": at, "ok": True, "street": "просп. Голосіївський",
-                                              "house": "7", "label": "Голосіївська, 4"}))]
+        rows = [("svitlo_sources", json.dumps([{"id": "h4", "channel": "h4", "kind": "near", "label": "вул. Голосіївська, 4", "live": True,
+                         "targets": [{"street": "просп. Голосіївський", "house": "7"}],
+                         "introNew": "💡 <b>Для вашого будинку є фактичні дані про світло</b>\\n\\nна вул. Голосіївська, 4"}])),
+                ("svitlo_status:h4", json.dumps({"at": at, "ok": True}))]
         rows += [(f"svitlo_mute:{c}", "1") for c in muted]
         self.con.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", rows)
         self.con.commit()
@@ -208,10 +209,11 @@ class CheckerTest(unittest.TestCase):
 
     def _svitlo(self, on, live=True, muted=(), mins_ago=1, at_h=12, at_m=30):
         at = (DAY + timedelta(hours=at_h, minutes=at_m - mins_ago)).astimezone(timezone.utc).isoformat()
-        rows = [("svitlo_status", json.dumps({"at": at, "ok": True, "street": "просп. Голосіївський", "house": "7"})),
-                ("svitlo", json.dumps({"id": 1, "on": on}))]
-        if live:
-            rows.append(("svitlo_live", "1"))
+        rows = [("svitlo_sources", json.dumps([{"id": "h4", "channel": "h4", "kind": "near", "label": "вул. Голосіївська, 4", "live": live,
+                         "targets": [{"street": "просп. Голосіївський", "house": "7"}],
+                         "introNew": "💡 <b>Для вашого будинку є фактичні дані про світло</b>\\n\\nна вул. Голосіївська, 4"}])),
+                ("svitlo_status:h4", json.dumps({"at": at, "ok": True})),
+                ("svitlo:h4", json.dumps({"id": 1, "on": on}))]
         rows += [(f"svitlo_mute:{c}", "1") for c in muted]
         self.con.executemany("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", rows)
         self.con.commit()
@@ -695,11 +697,12 @@ class WorkerReportTest(unittest.TestCase):
     def test_lines(self):
         now = DAY.replace(hour=0, minute=10)
         iso = lambda m: (now - timedelta(minutes=m)).astimezone(timezone.utc).isoformat()
-        self.meta("svitlo_status", {"at": iso(1), "ok": True, "post": 269, "on": True, "event": "2026-12-08 23:56",
-                                    "sent": {"id": 269, "ok": False, "error": 502, "retry": True}})
+        self.meta("svitlo_sources", [{"id": "h4", "live": True, "targets": []}])
+        self.meta("svitlo_status:h4", {"at": iso(1), "ok": True, "post": 269, "on": True, "event": "2026-12-08 23:56",
+                                       "sent": {"id": 269, "ok": False, "of": 9, "retry": True}})
         self.meta("tg_error", {"at": iso(3), "method": "sendMessage", "status": 502, "note": "не JSON: <html>"})
         self.run_at(0, 10)
         text = "\n".join(self.logs)
-        self.assertIn("Світлобот: читання ок (00:09), останній пост №269 — світло є з 2026-12-08 23:56, "
-                      "НЕ надіслано (помилка 502), повтор на наступному запуску", text)
+        self.assertIn("Світлобот 1 (мешканцям): читання ок (00:09), останній пост №269 — світло є з 2026-12-08 23:56, "
+                      "НЕ надіслано 0 з 9, повтор із черги", text)
         self.assertIn("Telegram (воркер): помилка о 00:07 — sendMessage, HTTP 502: не JSON: <html>", text)

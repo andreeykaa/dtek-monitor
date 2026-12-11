@@ -422,31 +422,6 @@ async function showNow(env, chatId, user) {
   return send(env, chatId, text, { reply_markup: kbFor(user) });
 }
 
-// Адмін: /svitlo_on — увімкнути для мешканців (і надіслати знайомство), /svitlo_off — назад у пробний режим.
-// Користувач: /svitlo — знову отримувати повідомлення Світлобота.
-async function onSvitloCmd(env, chatId, user, cmd) {
-  if (cmd === "/svitlo_on" || cmd === "/svitlo_off") {
-    if (!isAdmin(env, chatId)) return;
-    if (cmd === "/svitlo_off") {
-      await setMeta(env, "svitlo_live", null);
-      return send(env, chatId, "⏸ Світлобот для мешканців вимкнено. Повідомлення знову приходять лише вам, у пробному режимі.");
-    }
-    if (await svitloLive(env)) return send(env, chatId, "Світлобот для мешканців уже ввімкнено.");
-    await setMeta(env, "svitlo_live", "1");
-    const rec = await svitloRecipients(env);
-    let ok = 0;
-    for (const u of rec) if ((await send(env, u.chat_id, SVITLO_INTRO, { reply_markup: SVITLO_MUTE_KB })).ok) ok++;
-    return send(
-      env,
-      chatId,
-      `✅ Світлобот увімкнено для мешканців ${esc(SVITLO.street)}, ${esc(SVITLO.house)}.\nЗнайомство надіслано: ${ok} з ${rec.length}.`
-    );
-  }
-  // /svitlo
-  if (!atSvitloAddress(user)) return send(env, chatId, "Для вашої адреси поки немає даних Світлобота.", { reply_markup: kbFor(user) });
-  await setMeta(env, `svitlo_mute:${chatId}`, null);
-  return send(env, chatId, "🔔 Повідомлення Світлобота знову ввімкнено.", { reply_markup: kbFor(user) });
-}
 
 async function showStatus(env, chatId, user) {
   if (!user || user.state === "awaiting_street" || user.state === "awaiting_house") {
@@ -480,26 +455,97 @@ async function setMeta(env, key, value) {
     .run();
 }
 
-// /broadcast — усім активним; /broadcast_house — лише активним з тією ж адресою, що в адміна
+// ---------------------------------------------------------------- адмін: вибір будинку кнопками
+
+// Адреси з активними користувачами — кнопками. purpose: bh (розсилка будинку) | sv_add (Світлобот)
+async function askAddress(env, chatId, purpose, extra, title) {
+  const { results } = await env.DB.prepare(
+    "SELECT street, house, count(*) AS n FROM users WHERE state = 'active' AND street IS NOT NULL AND house IS NOT NULL " +
+      "GROUP BY street, house ORDER BY n DESC, street, house LIMIT 40"
+  ).all();
+  if (!results.length) return send(env, chatId, "Немає жодної адреси з активними користувачами.");
+  await setMeta(env, `pick:${chatId}`, JSON.stringify({ purpose, extra, list: results.map((r) => [r.street, r.house]) }));
+  return send(env, chatId, title, {
+    reply_markup: {
+      inline_keyboard: [
+        ...results.map((r, i) => [{ text: `${r.street}, ${r.house} — ${r.n}`, callback_data: `pk:${i}` }]),
+        [{ text: "Скасувати", callback_data: "pk:no" }],
+      ],
+    },
+  });
+}
+
+async function onPick(env, chatId, data) {
+  const raw = await getMeta(env, `pick:${chatId}`);
+  await setMeta(env, `pick:${chatId}`, null);
+  if (data === "pk:no") return send(env, chatId, "Скасовано.");
+  if (!raw) return send(env, chatId, "Вибір застарів — надішліть команду ще раз.");
+  const p = JSON.parse(raw);
+  const a = p.list[Number(data.slice(3))];
+  if (!a) return send(env, chatId, "Вибір застарів — надішліть команду ще раз.");
+  const to = { street: a[0], house: a[1] };
+  if (p.purpose === "bh") {
+    if (p.extra?.body) return broadcastPreview(env, chatId, p.extra.body, to);
+    await setMeta(env, `adminwait:${chatId}`, JSON.stringify({ kind: "bh_text", to }));
+    return send(env, chatId, `📍 <b>${esc(addrText(to))}</b>\n\nНадішліть текст повідомлення наступним повідомленням.`);
+  }
+  if (p.purpose === "sv_add") {
+    const draft = { ...p.extra, targets: [to] };
+    await setMeta(env, `svdraft:${chatId}`, JSON.stringify(draft));
+    return send(env, chatId, `📍 <b>${esc(addrText(to))}</b>\n\nДе стоїть цей Світлобот?`, {
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "🏠 У цьому будинку", callback_data: "svk:same" }],
+          [{ text: "🏘 У сусідньому будинку", callback_data: "svk:near" }],
+          [{ text: "Скасувати", callback_data: "svk:no" }],
+        ],
+      },
+    });
+  }
+}
+
+// Відповідь адміна текстом на запит бота (текст розсилки, адреса сусіднього Світлобота)
+async function onAdminWait(env, chatId, text) {
+  const raw = await getMeta(env, `adminwait:${chatId}`);
+  if (!raw) return false;
+  await setMeta(env, `adminwait:${chatId}`, null);
+  const w = JSON.parse(raw);
+  if (w.kind === "bh_text") {
+    await broadcastPreview(env, chatId, text, w.to);
+    return true;
+  }
+  if (w.kind === "sv_label") {
+    await addSource(env, chatId, { ...w.draft, kind: "near", label: text.trim() });
+    return true;
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------- адмін: розсилка
+
+// /broadcast — усім активним; /broadcast_house [текст] — вибрати будинок кнопками
 async function onBroadcast(env, chatId, text) {
   const house = /^\/broadcast_house/i.test(text);
-  const cmd = house ? "/broadcast_house" : "/broadcast";
   const body = text.replace(/^\/broadcast(_house)?(@\S+)?/i, "").trim();
+  if (house) {
+    if (body.length > 3500) return send(env, chatId, `Задовгий текст: ${body.length} символів (максимум 3500).`);
+    return askAddress(env, chatId, "bh", body ? { body } : null, "🏠 Якому будинку надіслати повідомлення?");
+  }
   if (!body) {
     return send(
       env,
       chatId,
-      `Використання: <code>${cmd} текст повідомлення</code>\n\nТекст можна писати в кілька рядків. Перед відправкою я покажу, як він виглядатиме.` +
-        (house ? "\n\nПовідомлення отримають лише користувачі з вашою адресою." : "")
+      "Використання: <code>/broadcast текст повідомлення</code>\n\nТекст можна писати в кілька рядків. Перед відправкою я покажу, як він виглядатиме.\n\n" +
+        "Щоб надіслати лише одному будинку — /broadcast_house"
     );
   }
+  return broadcastPreview(env, chatId, body, null);
+}
+
+async function broadcastPreview(env, chatId, body, to) {
   if (body.length > 3500) return send(env, chatId, `Задовгий текст: ${body.length} символів (максимум 3500).`);
-  let to = null;
   let n;
-  if (house) {
-    const me = await getUser(env, chatId);
-    if (!me?.street || !me?.house) return send(env, chatId, "Спершу вкажіть свою адресу — /address");
-    to = { street: me.street, house: me.house };
+  if (to) {
     ({ n } = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE state = 'active' AND street = ? AND house = ?")
       .bind(to.street, to.house)
       .first());
@@ -507,9 +553,7 @@ async function onBroadcast(env, chatId, text) {
     ({ n } = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE state = 'active'").first());
   }
   await setMeta(env, "broadcast_draft", JSON.stringify({ body, to }));
-  const who = to
-    ? `${n} активних користувачів з адресою ${esc(to.street)}, ${esc(to.house)}`
-    : `${n} активних користувачів`;
+  const who = to ? `${n} активних користувачів з адресою ${esc(to.street)}, ${esc(to.house)}` : `${n} активних користувачів`;
   return send(env, chatId, `<i>Так побачать повідомлення ${who}:</i>\n\n${broadcastHtml(body)}`, {
     reply_markup: {
       inline_keyboard: [
@@ -518,6 +562,135 @@ async function onBroadcast(env, chatId, text) {
       ],
     },
   });
+}
+
+// ---------------------------------------------------------------- адмін: джерела Світлобота
+
+const srcLine = (s, st) =>
+  `${s.live ? "🟢 для мешканців" : "🧪 пробний режим"} · <b>${esc(s.targets.map(addrText).join("; "))}</b>\n` +
+  `   канал t.me/${esc(s.channel)} · ${s.kind === "same" ? "у цьому будинку" : `сусідній: ${esc(s.label)}`}` +
+  (st ? `\n   ${st.ok ? "читається ✓" : `⚠️ не читається: ${esc(st.reason || "")}`}` : "");
+
+async function sourceButtons(env, chatId, list, prefix, title) {
+  if (!list.length) return send(env, chatId, "Немає відповідних джерел. Список — /svitlo_list");
+  return send(env, chatId, title, {
+    reply_markup: {
+      inline_keyboard: [
+        ...list.map((s) => [{ text: s.targets.map(addrText).join("; "), callback_data: `${prefix}:${s.id}` }]),
+        [{ text: "Скасувати", callback_data: `${prefix}:-` }],
+      ],
+    },
+  });
+}
+
+async function addSource(env, chatId, d) {
+  const sources = await getSources(env);
+  if (sources.some((s) => s.targets.some((t) => sameAddr(t, d.targets[0])))) {
+    return send(env, chatId, "Для цієї адреси вже є джерело. Спершу приберіть його — /svitlo_remove");
+  }
+  const id = sources.some((s) => s.id === d.channel) ? `${d.channel}_${Date.now() % 100000}` : d.channel;
+  const src = { id, channel: d.channel, label: d.kind === "same" ? addrText(d.targets[0]) : d.label, kind: d.kind, targets: d.targets, live: false };
+  await saveSources(env, [...sources, src]);
+  return send(
+    env,
+    chatId,
+    `✅ Джерело додано в пробному режимі:\n${srcLine(src)}\n\n` +
+      "Коли світло зникатиме чи з'являтиметься, пробні повідомлення приходитимуть лише вам. " +
+      "Увімкнути для мешканців — /svitlo_on"
+  );
+}
+
+// Адмін: /svitlo_list, /svitlo_add <посилання>, /svitlo_on, /svitlo_off, /svitlo_remove.
+// Користувач: /svitlo — знову отримувати повідомлення Світлобота.
+async function onSvitloCmd(env, chatId, user, cmd, text) {
+  if (cmd !== "/svitlo") {
+    if (!isAdmin(env, chatId)) return;
+    const sources = await getSources(env);
+    if (cmd === "/svitlo_list") {
+      if (!sources.length) return send(env, chatId, "Джерел Світлобота немає. Додати — /svitlo_add посилання_на_канал");
+      const lines = [];
+      for (const s of sources) lines.push(srcLine(s, JSON.parse((await getMeta(env, `svitlo_status:${s.id}`)) || "null")));
+      return send(env, chatId, `💡 <b>Джерела Світлобота</b>\n\n${lines.join("\n\n")}\n\n/svitlo_add · /svitlo_on · /svitlo_off · /svitlo_remove`);
+    }
+    if (cmd === "/svitlo_add") {
+      const arg = text.replace(/^\/svitlo_add(@\S+)?/i, "").trim();
+      const channel = (arg.match(/(?:t\.me\/(?:s\/)?|@)?([A-Za-z0-9_]{5,})\/?$/) || [])[1];
+      if (!channel) {
+        return send(env, chatId, "Використання: <code>/svitlo_add https://t.me/назва_каналу</code>\n\nКанал має бути публічним каналом Світлобота.");
+      }
+      const r = await readChannel(channel);
+      if (r.reason) return send(env, chatId, `Не вдалося прочитати канал t.me/${esc(channel)}: ${esc(r.reason)}.`);
+      const last = r.events[r.events.length - 1];
+      const title = channelTitle(r.html || "");
+      return askAddress(
+        env,
+        chatId,
+        "sv_add",
+        { channel },
+        `📡 Канал: <b>${esc(title || channel)}</b>\nОстання подія: ${last.on ? "🟢 світло є" : "🔴 світла немає"} з ${last.date.slice(8, 10)}.${last.date.slice(5, 7)}, ${hmMin(last.minute)}\n\n🏠 Для якого будинку його підключити?`
+      );
+    }
+    if (cmd === "/svitlo_on") return sourceButtons(env, chatId, sources.filter((s) => !s.live), "svon", "Для якого будинку ввімкнути Світлобот мешканцям? Вони одразу отримають знайомство.");
+    if (cmd === "/svitlo_off") return sourceButtons(env, chatId, sources.filter((s) => s.live), "svoff", "Для якого будинку вимкнути (повернути в пробний режим)?");
+    if (cmd === "/svitlo_remove") return sourceButtons(env, chatId, sources, "svrm", "Яке джерело прибрати?");
+    return;
+  }
+  // /svitlo
+  if (!sourceFor(await getSources(env), user)) {
+    return send(env, chatId, "Для вашої адреси поки немає даних Світлобота.", { reply_markup: kbFor(user) });
+  }
+  await setMeta(env, `svitlo_mute:${chatId}`, null);
+  return send(env, chatId, "🔔 Повідомлення Світлобота знову ввімкнено.", { reply_markup: kbFor(user) });
+}
+
+// Кнопки адміна для джерел: svon / svoff / svrm / svk (де стоїть Світлобот при додаванні)
+async function onSourceCallback(env, chatId, data) {
+  const [prefix, id] = data.split(":");
+  if (prefix === "svk") {
+    const raw = await getMeta(env, `svdraft:${chatId}`);
+    await setMeta(env, `svdraft:${chatId}`, null);
+    if (id === "no") return send(env, chatId, "Скасовано.");
+    if (!raw) return send(env, chatId, "Вибір застарів — надішліть /svitlo_add ще раз.");
+    const draft = JSON.parse(raw);
+    if (id === "same") return addSource(env, chatId, { ...draft, kind: "same" });
+    await setMeta(env, `adminwait:${chatId}`, JSON.stringify({ kind: "sv_label", draft }));
+    return send(env, chatId, "Надішліть адресу будинку, де стоїть Світлобот, так, як її бачитимуть мешканці. Наприклад: <code>вул. Голосіївська, 4</code>");
+  }
+  if (id === "-") return send(env, chatId, "Скасовано.");
+  const sources = await getSources(env);
+  const src = sources.find((s) => s.id === id);
+  if (!src) return send(env, chatId, "Джерело не знайдено — /svitlo_list");
+  if (prefix === "svrm") {
+    await saveSources(env, sources.filter((s) => s.id !== id));
+    for (const k of ["svitlo", "svitlo_status", "svitlo_fail"]) await setMeta(env, `${k}:${id}`, null);
+    return send(env, chatId, `🗑 Джерело для ${esc(src.targets.map(addrText).join("; "))} прибрано.`);
+  }
+  if (prefix === "svoff") {
+    src.live = false;
+    await saveSources(env, sources);
+    return send(env, chatId, `⏸ Світлобот для ${esc(src.targets.map(addrText).join("; "))} вимкнено. Повідомлення знову приходять лише вам, у пробному режимі.`);
+  }
+  if (prefix === "svon") {
+    src.live = true;
+    await saveSources(env, sources);
+    const rec = await svitloRecipients(env, src);
+    const items = rec.map((u) => {
+      const t = src.targets.find(() => true);
+      return { c: u.chat_id, t: svitloIntro(src, t), k: { reply_markup: SVITLO_MUTE_KB } };
+    });
+    // мешканці, які вже отримали знайомство, не отримають знайомство для нових
+    for (const u of rec) await setMeta(env, `svitlo_intro:${u.chat_id}`, "1");
+    await enqueue(env, items);
+    const d = await drainQueue(env);
+    return send(
+      env,
+      chatId,
+      `✅ Світлобот увімкнено для мешканців ${esc(src.targets.map(addrText).join("; "))}.\n` +
+        `Знайомство надіслано: ${d.ok} з ${items.length}` +
+        (d.left ? ` (решта — протягом кількох хвилин)` : "") +
+        "."
+    );
+  }
 }
 
 // ---------------------------------------------------------------- нагадування тим, хто покинув реєстрацію (адмін)
@@ -693,6 +866,11 @@ async function onMessage(env, msg) {
   }
   const isButton = [BTN_NOW, BTN_SCHEDULE, BTN_ADDRESS, BTN_WARN_ON, BTN_WARN_OFF].includes(text);
   if (fbWaiting && !cmd && !isButton) return sendFeedback(env, chatId, user, text);
+  // адмін відповідає на запит бота (текст розсилки будинку, адреса сусіднього Світлобота)
+  if (isAdmin(env, chatId)) {
+    if (cmd) await setMeta(env, `adminwait:${chatId}`, null);
+    else if (!isButton && (await onAdminWait(env, chatId, text))) return;
+  }
 
   if (cmd === "/start") {
     if (user?.street && user?.house && (user.state === "active" || user.state === "stopped")) {
@@ -742,15 +920,17 @@ async function onMessage(env, msg) {
       HELP +
         (isAdmin(env, chatId)
           ? "\n\n<b>Адмін:</b>\n• /broadcast текст — повідомлення всім активним\n" +
-            "• /broadcast_house текст — лише користувачам з вашою адресою\n• /stats — статистика\n" +
-            "• /svitlo_on, /svitlo_off — Світлобот для мешканців будинку\n" +
+            "• /broadcast_house [текст] — лише одному будинку (вибір кнопками)\n• /stats — статистика\n" +
+            "• /svitlo_list — джерела Світлобота; /svitlo_add посилання — додати; /svitlo_on, /svitlo_off, /svitlo_remove\n" +
             "• відповісти на відгук — Reply на повідомлення з відгуком"
           : "")
     );
   }
   if ((cmd === "/broadcast" || cmd === "/broadcast_house") && isAdmin(env, chatId)) return onBroadcast(env, chatId, text);
   if (cmd === "/stats" && isAdmin(env, chatId)) return onStats(env, chatId);
-  if (cmd === "/svitlo" || cmd === "/svitlo_on" || cmd === "/svitlo_off") return onSvitloCmd(env, chatId, user, cmd);
+  if (["/svitlo", "/svitlo_on", "/svitlo_off", "/svitlo_list", "/svitlo_add", "/svitlo_remove"].includes(cmd)) {
+    return onSvitloCmd(env, chatId, user, cmd, text);
+  }
   if (cmd === "/remind" && isAdmin(env, chatId)) return onRemind(env, chatId);
 
   if (!user) return askStreet(env, chatId, WELCOME);
@@ -782,6 +962,14 @@ async function onCallback(env, cb) {
       reply_markup: { inline_keyboard: [] },
     });
 
+  if (data.startsWith("pk:") && isAdmin(env, chatId)) {
+    await clearButtons();
+    return onPick(env, chatId, data);
+  }
+  if (/^sv(k|on|off|rm):/.test(data) && isAdmin(env, chatId)) {
+    await clearButtons();
+    return onSourceCallback(env, chatId, data);
+  }
   if (data === "sv:mute") {
     await clearButtons();
     await setMeta(env, `svitlo_mute:${chatId}`, "1");
@@ -899,19 +1087,23 @@ async function onSchedule(env) {
   await setMeta(env, "dispatch_fail", JSON.stringify(cur));
 }
 
-// ---------------------------------------------------------------- Світлобот (пробний режим, лише адміну)
-// Публічний канал Світлобота сусідньої адреси: читаємо сторінку t.me/s/… і повідомляємо адміну про зміни.
+// ---------------------------------------------------------------- Світлобот: фактичні дані про світло для будинків
+// Джерела (meta svitlo_sources) — публічні канали Світлобота, кожен для однієї чи кількох адрес.
+// Для мешканців джерело вмикає адмін (/svitlo_on); до того — пробний режим: повідомлення бачить лише адмін.
+// Стан кожного джерела: meta svitlo:<id> (остання подія), svitlo_status:<id> (останнє читання), svitlo_fail:<id>.
 
-// Світлобот сусіднього будинку, що вимикається разом з адресою street/house.
-// Для мешканців вмикає адмін командою /svitlo_on (meta svitlo_live); до того — пробний режим лише для адміна.
-const SVITLO = {
+// Перше джерело (до переходу на кілька джерел воно було вшите в код)
+const LEGACY_SOURCE = {
+  id: "svitlobot_Holosiivska4",
   channel: "svitlobot_Holosiivska4",
-  label: "Голосіївська, 4",
-  street: "просп. Голосіївський",
-  house: "7",
+  label: "вул. Голосіївська, 4",
+  kind: "near", // near — Світлобот на сусідньому будинку; same — у тому ж будинку
+  checked: true, // кілька днів порівнювали з адресою — про це йдеться в знайомстві
+  targets: [{ street: "просп. Голосіївський", house: "7" }],
 };
 const SVITLO_FRESH_MIN = 10; // скільки хвилин вважаємо фактичний стан свіжим після останнього успішного читання
 export const SVITLO_CRON = "*/2 * * * *";
+const SV_SEND_BATCH = 30; // повідомлень за один запуск воркера (ліміт Cloudflare — 50 запитів), решта — у черзі
 
 // -> останні події [{id, on, minute, date, dur}] (за порядком на сторінці)
 export function parseSvitlo(html) {
@@ -931,11 +1123,18 @@ export function parseSvitlo(html) {
       d.setUTCDate(d.getUTCDate() - 1);
       date = d.toISOString().slice(0, 10);
     }
-    const dm = text.match(/було\s+(?:(\d+)\s*год)?\s*(?:(\d+)\s*хв)?/);
-    const dur = dm && (dm[1] || dm[2]) ? Number(dm[1] || 0) * 60 + Number(dm[2] || 0) : null;
+    const dm = text.match(/було\s+(?:(\d+)\s*д\S*)?\s*(?:(\d+)\s*год)?\s*(?:(\d+)\s*хв)?/);
+    const dur =
+      dm && (dm[1] || dm[2] || dm[3]) ? Number(dm[1] || 0) * 1440 + Number(dm[2] || 0) * 60 + Number(dm[3] || 0) : null;
     events.push({ id: Number(id), on: m[1] === "🟢", minute, date, dur });
   }
   return events;
+}
+
+// Назва каналу зі сторінки t.me/s/… (для /svitlo_add)
+export function channelTitle(html) {
+  const m = html.match(/<meta property="og:title" content="([^"]*)"/);
+  return m ? m[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&#39;/g, "'") : "";
 }
 
 const hmMin = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
@@ -955,7 +1154,9 @@ export function scheduleAt(lastDaysJson, date, minute) {
   return { kind, from: a, to: b };
 }
 
-const SVITLO_SRC = `за даними Світлобота на сусідньому будинку (вул. ${SVITLO.label})`;
+// «за даними Світлобота …» — залежить від того, де стоїть Світлобот
+export const svitloSrc = (src = LEGACY_SOURCE) =>
+  src.kind === "same" ? "за даними Світлобота у вашому будинку" : `за даними Світлобота на сусідньому будинку (${src.label})`;
 const spanFrom = (a, b) => (a >= 48 ? `завтра ${range(a - 48, b - 48)}` : range(a, b));
 
 // Графік дня (+ завтра, якщо є) як рядок півгодинних слотів
@@ -987,68 +1188,152 @@ export function nextOutageLine(lastDaysJson, date, minute) {
   return `📅 Наступне відключення за графіком: ${spanFrom(i, j)}`;
 }
 
-export function svitloText(ev, sched, offSched, trial = false, lastDaysJson = null) {
-  const head = trial ? `🧪 <i>Пробний режим — так побачать мешканці:</i>\n\n` : "";
+const addrText = (t) => `${t.street}, ${t.house}`;
+
+export function svitloText(ev, sched, offSched, trial = false, lastDaysJson = null, src = LEGACY_SOURCE) {
+  const head = trial
+    ? `🧪 <i>Пробний режим (${esc(src.targets.map(addrText).join("; "))}) — так побачать мешканці:</i>\n\n`
+    : "";
+  const from = esc(svitloSrc(src));
   if (!ev.on) {
     let line = "";
     if (sched?.kind === "-") line = `📅 За графіком світла не буде до ${untilTime(sched.to)} (відключення ${range(sched.from, sched.to)})`;
     else if (sched?.kind === "?") line = `📅 За графіком можливе відключення ${range(sched.from, sched.to)}`;
     else if (sched?.kind === "+") line = `📅 За графіком світло мало бути до ${untilTime(sched.to)} — це відключення поза графіком`;
-    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} — ${SVITLO_SRC}</b>` + (line ? `\n${line}` : "");
+    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} — ${from}</b>` + (line ? `\n${line}` : "");
   }
-  const lines = [`🟢 <b>Світло з'явилося о ${hmMin(ev.minute)} — ${SVITLO_SRC}</b>`];
+  const lines = [`🟢 <b>Світло з'явилося о ${hmMin(ev.minute)} — ${from}</b>`];
   if (ev.dur != null) lines.push(`⏱ Світла не було ${fmtLeft(ev.dur)}`);
   const next = lastDaysJson ? nextOutageLine(lastDaysJson, ev.date, ev.minute) : "";
   if (next) lines.push(next);
   return head + lines.join("\n");
 }
 
-export const SVITLO_INTRO =
-  `💡 <b>Нове для мешканців ${SVITLO.street}, ${SVITLO.house}</b>\n\n` +
-  "Бот тепер повідомлятиме, коли світло в будинку реально зникає і з'являється — а не лише за графіком.\n\n" +
-  `Звідки дані: поруч, на вул. ${SVITLO.label}, працює Світлобот — пристрій, який автоматично фіксує наявність світла. ` +
-  "Кілька днів ми порівнювали його дані з нашим будинком: світло там зникає і з'являється одночасно з нами, " +
-  "з різницею в 1–2 хвилини.\n\n" +
-  "Що варто знати:\n" +
-  "• функція працює в тестовому режимі, тож можливі неточності;\n" +
-  "• повідомлення приходять із запізненням до кількох хвилин;\n" +
-  "• це дані сусіднього будинку — якщо там виникне окрема аварія або зламається пристрій, повідомлення може бути хибним;\n" +
-  "• вночі (00:00–07:00) повідомлення приходять без звуку;\n" +
-  "• якщо вимкнете ці повідомлення кнопкою нижче, повернути їх можна командою /svitlo.";
+// Знайомство: forNew — для нового мешканця (після реєстрації), інакше — для тих, хто вже користується ботом
+export function svitloIntro(src, target, forNew = false) {
+  const title = forNew
+    ? "💡 <b>Для вашого будинку є фактичні дані про світло</b>"
+    : `💡 <b>Нове для мешканців ${esc(addrText(target))}</b>`;
+  const lead = forNew
+    ? "Бот повідомлятиме, коли світло в будинку реально зникає і з'являється — а не лише за графіком."
+    : "Бот тепер повідомлятиме, коли світло в будинку реально зникає і з'являється — а не лише за графіком.";
+  let where;
+  if (src.kind === "same") {
+    where = "Звідки дані: у вашому будинку працює Світлобот — пристрій, який автоматично фіксує наявність світла.";
+  } else {
+    where =
+      `Звідки дані: поруч, на ${esc(src.label)}, працює Світлобот — пристрій, який автоматично фіксує наявність світла.` +
+      (src.checked
+        ? forNew
+          ? " Кілька днів ми порівнювали його дані з вашим будинком: світло там зникає і з'являється одночасно, з різницею в 1–2 хвилини."
+          : " Кілька днів ми порівнювали його дані з нашим будинком: світло там зникає і з'являється одночасно з нами, з різницею в 1–2 хвилини."
+        : "");
+  }
+  const risk =
+    src.kind === "same"
+      ? "• якщо пристрій Світлобота вимкнеться чи втратить інтернет, повідомлення може бути хибним;"
+      : "• це дані сусіднього будинку — якщо там виникне окрема аварія або зламається пристрій, повідомлення може бути хибним;";
+  return (
+    `${title}\n\n${lead}\n\n${where}\n\n` +
+    "Що варто знати:\n" +
+    "• функція працює в тестовому режимі, тож можливі неточності;\n" +
+    "• повідомлення приходять із запізненням до кількох хвилин;\n" +
+    `${risk}\n` +
+    "• вночі (00:00–07:00) повідомлення приходять без звуку;\n" +
+    "• якщо вимкнете ці повідомлення кнопкою нижче, повернути їх можна командою /svitlo."
+  );
+}
+// для сумісності (знайомство першого джерела)
+export const SVITLO_INTRO = svitloIntro(LEGACY_SOURCE, LEGACY_SOURCE.targets[0]);
 const SVITLO_MUTE_KB = { inline_keyboard: [[{ text: "🔕 Не надсилати такі повідомлення", callback_data: "sv:mute" }]] };
 
-const svitloLive = async (env) => (await getMeta(env, "svitlo_live")) === "1";
+// ---- джерела
+
+async function getSources(env) {
+  const raw = await getMeta(env, "svitlo_sources");
+  if (raw) return JSON.parse(raw);
+  // перехід зі старого формату (одне джерело, ключі без id)
+  const src = { ...LEGACY_SOURCE, live: (await getMeta(env, "svitlo_live")) === "1" };
+  for (const k of ["svitlo", "svitlo_status", "svitlo_fail"]) {
+    const v = await getMeta(env, k);
+    if (v) await setMeta(env, `${k}:${src.id}`, v);
+  }
+  await saveSources(env, [src]);
+  return [src];
+}
+async function saveSources(env, list) {
+  // знайомство для нових мешканців — готовим текстом, щоб його брала перевірка на GitHub
+  const withIntro = list.map((s) => ({ ...s, introNew: svitloIntro(s, s.targets[0], true) }));
+  await setMeta(env, "svitlo_sources", JSON.stringify(withIntro));
+}
+const sameAddr = (a, b) => a.street === b.street && a.house === b.house;
+const sourceFor = (sources, u) => sources.find((s) => u?.street && s.targets.some((t) => sameAddr(t, u)));
+
 const svitloMuted = async (env, chatId) => (await getMeta(env, `svitlo_mute:${chatId}`)) === "1";
-const atSvitloAddress = (u) => u?.street === SVITLO.street && u?.house === SVITLO.house;
 
-// Мешканці адреси Світлобота, які отримують його повідомлення
-async function svitloRecipients(env) {
-  const { results } = await env.DB.prepare(
-    "SELECT u.chat_id, u.last_days FROM users u WHERE u.state = 'active' AND u.street = ? AND u.house = ? " +
-      "AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = 'svitlo_mute:' || u.chat_id AND m.value = '1')"
-  )
-    .bind(SVITLO.street, SVITLO.house)
-    .all();
-  return results;
+// Мешканці адрес джерела, які отримують його повідомлення
+async function svitloRecipients(env, src) {
+  const all = [];
+  for (const t of src.targets) {
+    const { results } = await env.DB.prepare(
+      "SELECT u.chat_id, u.last_days FROM users u WHERE u.state = 'active' AND u.street = ? AND u.house = ? " +
+        "AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = 'svitlo_mute:' || u.chat_id AND m.value = '1')"
+    )
+      .bind(t.street, t.house)
+      .all();
+    all.push(...results);
+  }
+  return all;
 }
 
-// Фактичний стан для користувача: {on, date, minute} або null (не та адреса, вимкнено, відмовився, дані застарілі)
+// Фактичний стан для користувача: {on, date, minute, src} або null (немає джерела, вимкнено, відмовився, дані застарілі)
 export async function svitloFact(env, user) {
-  if (!atSvitloAddress(user) || !(await svitloLive(env)) || (await svitloMuted(env, user.chat_id))) return null;
-  const st = JSON.parse((await getMeta(env, "svitlo_status")) || "null");
+  const src = sourceFor(await getSources(env), user);
+  if (!src?.live || (await svitloMuted(env, user.chat_id))) return null;
+  const st = JSON.parse((await getMeta(env, `svitlo_status:${src.id}`)) || "null");
   if (!st?.ok || Date.now() - Date.parse(st.at) > SVITLO_FRESH_MIN * 60000) return null;
-  const sv = JSON.parse((await getMeta(env, "svitlo")) || "null");
+  const sv = JSON.parse((await getMeta(env, `svitlo:${src.id}`)) || "null");
   if (!sv?.ev) return null;
-  return { on: sv.on, ...sv.ev };
+  return { on: sv.on, ...sv.ev, src };
 }
 
-// «Коли світло?» за фактом Світлобота: перший рядок — факт і джерело, другий — що каже графік
+// ---- черга повідомлень (щоб не впертися в ліміт запитів Cloudflare)
+
+async function enqueue(env, items) {
+  if (!items.length) return;
+  const q = JSON.parse((await getMeta(env, "sv_queue")) || "[]");
+  q.push(...items);
+  await setMeta(env, "sv_queue", JSON.stringify(q));
+}
+
+// Надсилає з черги до `budget` повідомлень. -> {ok, failed, left}
+async function drainQueue(env, budget = SV_SEND_BATCH) {
+  const q = JSON.parse((await getMeta(env, "sv_queue")) || "[]");
+  if (!q.length) return { ok: 0, failed: 0, left: 0 };
+  const now = q.splice(0, budget);
+  const retry = [];
+  let ok = 0;
+  let failed = 0;
+  for (const m of now) {
+    const res = await send(env, m.c, m.t, m.k || {});
+    if (res.ok) ok++;
+    else {
+      const e = res.error_code || 0;
+      if ((e === 0 || e === 429 || e >= 500) && (m.n || 0) < 4) retry.push({ ...m, n: (m.n || 0) + 1 });
+      else failed++;
+    }
+  }
+  const rest = [...retry, ...q];
+  await setMeta(env, "sv_queue", rest.length ? JSON.stringify(rest) : null);
+  return { ok, failed, left: rest.length };
+}
+
 export function factText(fact, lastDaysJson, now = new Date()) {
   const k = kyivNow(now);
   const when = fact.date === k.date ? hmMin(fact.minute) : `${fact.date.slice(8, 10)}.${fact.date.slice(5, 7)}, ${hmMin(fact.minute)}`;
   const head = fact.on
-    ? `🟢 <b>Світло є з ${when} — ${SVITLO_SRC}</b>`
-    : `🔴 <b>Світла немає з ${when} — ${SVITLO_SRC}</b>`;
+    ? `🟢 <b>Світло є з ${when} — ${esc(svitloSrc(fact.src))}</b>`
+    : `🔴 <b>Світла немає з ${when} — ${esc(svitloSrc(fact.src))}</b>`;
   const g = svitloHalves(lastDaysJson, k.date);
   if (!g) return head;
   const i = Math.floor(k.minute / 30);
@@ -1091,116 +1376,117 @@ export function factText(fact, lastDaysJson, now = new Date()) {
   return `${head}\n${line}`;
 }
 
+
 const SVITLO_ALERT_AFTER = 5; // невдач поспіль (~10 хв) до попередження адміну
 
-// Стан Світлобота для журналу перевірки на GitHub (без особистих даних: канал публічний)
-const svitloStatus = (env, st) =>
-  setMeta(
-    env,
-    "svitlo_status",
-    JSON.stringify({ at: new Date().toISOString(), street: SVITLO.street, house: SVITLO.house, label: SVITLO.label, ...st })
-  );
+// Стан джерела для журналу перевірки на GitHub (без особистих даних: канали публічні)
+const svitloStatus = (env, src, st) =>
+  setMeta(env, `svitlo_status:${src.id}`, JSON.stringify({ at: new Date().toISOString(), live: !!src.live, ...st }));
+
+// Читання одного каналу: -> {events, reason}
+async function readChannel(channel) {
+  try {
+    const r = await fetch(`https://t.me/s/${channel}`, { headers: { "User-Agent": "dtek-monitor-bot" } });
+    if (!r.ok) return { events: [], reason: `Telegram відповідає помилкою ${r.status}` + (r.status === 429 ? " (забагато запитів)" : "") };
+    const html = await r.text();
+    const events = parseSvitlo(html);
+    return { events, html, reason: events.length ? null : "на сторінці не знайдено повідомлень про світло — можливо, змінився формат" };
+  } catch (e) {
+    console.error("svitlo:", String(e));
+    return { events: [], reason: "немає з'єднання з Telegram" };
+  }
+}
 
 async function onSvitlo(env) {
   if (!env.ADMIN_CHAT_ID) return;
-  const prev = JSON.parse((await getMeta(env, "svitlo")) || "null");
-  let events = [];
-  let reason = null;
-  try {
-    const r = await fetch(`https://t.me/s/${SVITLO.channel}`, { headers: { "User-Agent": "dtek-monitor-bot" } });
-    if (r.ok) {
-      events = parseSvitlo(await r.text());
-      if (!events.length) reason = "на сторінці не знайдено повідомлень про світло — можливо, змінився формат";
-    } else {
-      reason = `Telegram відповідає помилкою ${r.status}` + (r.status === 429 ? " (забагато запитів)" : "");
+  // спершу — те, що лишилось у черзі з минулих запусків
+  await drainQueue(env);
+  for (const src of await getSources(env)) {
+    try {
+      await onSvitloSource(env, src);
+    } catch (e) {
+      console.error(`svitlo ${src.id}:`, e?.stack || e);
     }
-  } catch (e) {
-    console.error("svitlo:", String(e));
-    reason = "немає з'єднання з Telegram";
   }
-  const fail = JSON.parse((await getMeta(env, "svitlo_fail")) || "null"); // {n, since, alerted}
+}
+
+async function onSvitloSource(env, src) {
+  const sid = src.id;
+  const prev = JSON.parse((await getMeta(env, `svitlo:${sid}`)) || "null");
+  const { events, reason } = await readChannel(src.channel);
+  const fail = JSON.parse((await getMeta(env, `svitlo_fail:${sid}`)) || "null"); // {n, since, alerted}
+  const name = src.targets.map(addrText).join("; ");
   if (reason) {
-    console.error("svitlo:", reason);
+    console.error(`svitlo ${sid}:`, reason);
     const cur = { n: (fail?.n || 0) + 1, since: fail?.since || new Date().toISOString(), alerted: !!fail?.alerted };
     if (!cur.alerted && cur.n >= SVITLO_ALERT_AFTER) {
       const mins = Math.round((Date.now() - Date.parse(cur.since)) / 60000);
       const res = await send(
         env,
         env.ADMIN_CHAT_ID,
-        `⚠️ Не вдається прочитати канал Світлобота (${SVITLO.label}) вже ${mins} хв.\nПричина: ${reason}.`
+        `⚠️ Не вдається прочитати канал Світлобота (${esc(name)}) вже ${mins} хв.\nПричина: ${reason}.`
       );
       cur.alerted = !!res.ok; // не доставили — спробуємо на наступному запуску
     }
-    await setMeta(env, "svitlo_fail", JSON.stringify(cur));
-    await svitloStatus(env, { ok: false, reason, fails: cur.n });
+    await setMeta(env, `svitlo_fail:${sid}`, JSON.stringify(cur));
+    await svitloStatus(env, src, { ok: false, reason, fails: cur.n });
     return;
   }
   if (fail) {
     let cleared = true;
     if (fail.alerted) {
       const mins = Math.round((Date.now() - Date.parse(fail.since)) / 60000);
-      cleared = !!(await send(env, env.ADMIN_CHAT_ID, `✅ Канал Світлобота знову читається (перерва ${mins} хв).`)).ok;
+      cleared = !!(await send(env, env.ADMIN_CHAT_ID, `✅ Канал Світлобота (${esc(name)}) знову читається (перерва ${mins} хв).`)).ok;
     }
-    if (cleared) await setMeta(env, "svitlo_fail", null);
+    if (cleared) await setMeta(env, `svitlo_fail:${sid}`, null);
   }
   const last = events[events.length - 1];
   const status = { ok: true, post: last.id, on: last.on, event: `${last.date} ${hmMin(last.minute)}` };
   if (prev && prev.id === last.id) {
     if (!prev.ev) {
-      // запис старого формату — доповнюємо час події, щоб «Коли світло?» міг показати фактичний стан
-      await setMeta(env, "svitlo", JSON.stringify({ ...prev, on: last.on, ev: { date: last.date, minute: last.minute } }));
+      await setMeta(env, `svitlo:${sid}`, JSON.stringify({ ...prev, on: last.on, ev: { date: last.date, minute: last.minute } }));
     }
-    await svitloStatus(env, { ...status, sent: prev.sent || null });
+    await svitloStatus(env, src, { ...status, sent: prev.sent || null });
     return;
   }
   const admin = await env.DB.prepare("SELECT last_days FROM users WHERE chat_id = ?").bind(env.ADMIN_CHAT_ID).first();
-  const sched = scheduleAt(admin?.last_days, last.date, last.minute);
-  // для «з'явилося» — графік у момент зникнення, але за поточними даними (група могла змінитись)
-  const offSched = prev?.off ? scheduleAt(admin?.last_days, prev.off.date, prev.off.minute) || prev.offSched : prev?.offSched;
   const next = {
     id: last.id,
     on: last.on,
     off: last.on ? null : { date: last.date, minute: last.minute },
-    offSched: last.on ? null : sched,
+    ev: { date: last.date, minute: last.minute },
   };
-  next.ev = { date: last.date, minute: last.minute };
   // надсилаємо лише першого разу і лише при зміні стану
   if (prev && prev.on !== last.on) {
     const quiet = kyivNow().minute < 7 * 60;
     const opt = quiet ? { disable_notification: true } : {};
-    const live = await svitloLive(env);
-    let targets;
-    if (live) {
-      targets = (await svitloRecipients(env)).map((u) => {
-        const s1 = scheduleAt(u.last_days, last.date, last.minute);
-        const s0 = prev?.off ? scheduleAt(u.last_days, prev.off.date, prev.off.minute) || prev.offSched : prev?.offSched;
-        return { id: u.chat_id, text: svitloText(last, s1, s0, false, u.last_days), extra: { ...opt, reply_markup: SVITLO_MUTE_KB } };
-      });
+    let items;
+    if (src.live) {
+      items = (await svitloRecipients(env, src)).map((u) => ({
+        c: u.chat_id,
+        t: svitloText(last, scheduleAt(u.last_days, last.date, last.minute), null, false, u.last_days, src),
+        k: { ...opt, reply_markup: SVITLO_MUTE_KB },
+      }));
     } else {
-      targets = [{ id: env.ADMIN_CHAT_ID, text: svitloText(last, sched, offSched, true, admin?.last_days), extra: opt }];
+      // пробний режим — лише адміну; графік — першого мешканця адреси (або адміна, якщо мешканців ще немає)
+      const r = (await svitloRecipients(env, src))[0];
+      const days = r?.last_days || admin?.last_days;
+      items = [{ c: env.ADMIN_CHAT_ID, t: svitloText(last, scheduleAt(days, last.date, last.minute), null, true, days, src), k: opt }];
     }
-    let ok = 0;
-    let temp = 0;
-    let lastErr = 0;
-    for (const t of targets) {
-      const res = await send(env, t.id, t.text, t.extra);
-      if (res.ok) ok++;
-      else {
-        lastErr = res.error_code || 0;
-        if (lastErr === 0 || lastErr === 429 || lastErr >= 500) temp++;
-      }
-    }
-    if (targets.length && ok === 0 && temp > 0) {
-      // нікому не дійшло через тимчасовий збій — подію не позначаємо обробленою, наступний запуск спробує ще раз
-      await svitloStatus(env, { ...status, live, sent: { id: last.id, ok: false, error: lastErr, retry: true } });
+    await enqueue(env, items);
+    const d = await drainQueue(env);
+    if (items.length && d.ok === 0 && d.left >= items.length) {
+      // нічого не дійшло через тимчасовий збій — подію не позначаємо обробленою, черга спробує ще раз
+      await svitloStatus(env, src, { ...status, sent: { id: last.id, ok: false, retry: true, of: items.length } });
+      await setMeta(env, `svitlo:${sid}`, JSON.stringify({ ...next, sent: { id: last.id, ok: false, of: items.length, queued: true } }));
       return;
     }
-    next.sent = { id: last.id, ok: ok === targets.length, n: ok, of: targets.length, live, ...(lastErr ? { error: lastErr } : {}) };
+    next.sent = { id: last.id, ok: d.left === 0 && d.failed === 0, n: d.ok, of: items.length, live: !!src.live, ...(d.left ? { queued: d.left } : {}) };
   } else {
     next.sent = prev?.sent || null;
   }
-  await setMeta(env, "svitlo", JSON.stringify(next));
-  await svitloStatus(env, { ...status, sent: next.sent });
+  await setMeta(env, `svitlo:${sid}`, JSON.stringify(next));
+  await svitloStatus(env, src, { ...status, sent: next.sent });
 }
 
 // ---------------------------------------------------------------- entry
