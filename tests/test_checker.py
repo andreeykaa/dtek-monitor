@@ -20,6 +20,22 @@ sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
 import check  # noqa: E402
 
+# Bot API для закріпленого графіка — заглушка за замовчуванням (жодних мережевих запитів у тестах)
+TG_CALLS = []
+
+
+def fake_tg_api(method, payload):
+    TG_CALLS.append((method, payload))
+    if method == "sendMessage":
+        return {"ok": True, "result": {"message_id": 100 + len(TG_CALLS)}}
+    if method == "getChat":
+        return {"ok": True, "result": {"pinned_message": {"message_id": FAKE_PINNED[0]}}}
+    return {"ok": True, "result": True}
+
+
+FAKE_PINNED = [None]
+check.tg_api = fake_tg_api
+
 K = check.KYIV
 DAY = datetime(2026, 11, 17, tzinfo=K)  # вівторок
 SCHEMA = (ROOT / "worker" / "schema.sql").read_text(encoding="utf-8")
@@ -449,6 +465,89 @@ ATTACK = ("Шановні клієнти! Через масовану атаку
 ATTACK2 = ("Шановні клієнти! Через атаку на енергообʼєкти в столиці зафіксовано аварійні відключення світла, "
            "через це стабілізаційні графіки не діють. Енергетики вже працюють, щоб якомога швидше покращити "
            "ситуацію і повернути світло.")
+
+
+class PinTest(CheckerTest):
+    ADMIN = "1"
+
+    def setUp(self):
+        super().setUp()
+        self.patches["ADMIN_ID"] = check.ADMIN_ID
+        check.ADMIN_ID = self.ADMIN
+        TG_CALLS.clear()
+        FAKE_PINNED[0] = None
+
+    def calls(self, method):
+        return [p for m, p in TG_CALLS if m == method]
+
+    def test_only_admin_first_run_sends_and_pins(self):
+        self.add(1)
+        self.add(2)
+        self.run_at(10, 0)
+        sends = self.calls("sendMessage")
+        self.assertEqual([p["chat_id"] for p in sends], [1])
+        self.assertTrue(sends[0]["disable_notification"])
+        t = plain(sends[0]["text"])
+        self.assertTrue(t.startswith("📌 Сьогодні без світла: 13:00–18:00, 22:00–24:00\n📍 просп. Голосіївський, 7 · група 33"))
+        self.assertIn("🔴 13:00–18:00 · без світла 5 год", t)
+        self.assertIn("Графік на завтра ще не опубліковано", t)
+        self.assertIn("Оновлено ДТЕК: 17.11.2026 10:00", t)
+        self.assertEqual(self.calls("pinChatMessage")[0]["message_id"], 101)
+        self.assertEqual(self.sent, [])  # звичайних повідомлень немає
+
+    def test_no_change_no_edit_then_tomorrow_edits(self):
+        self.add(1)
+        self.run_at(10, 0)
+        TG_CALLS.clear()
+        self.run_at(10, 10)
+        self.assertEqual(TG_CALLS, [])
+        FAKE_PINNED[0] = 101
+        self.tomorrow = ["no"] * 4 + ["yes"] * 20
+        self.run_at(10, 20)
+        edits = self.calls("editMessageText")
+        self.assertEqual(len(edits), 1)
+        self.assertEqual(edits[0]["message_id"], 101)
+        t = plain(edits[0]["text"])
+        self.assertIn("Завтра, ср 18.11", t)
+        self.assertNotIn("Графік на завтра ще не опубліковано", t)
+        self.assertEqual(self.calls("sendMessage"), [])
+        self.assertEqual(self.calls("pinChatMessage"), [])  # закріплення на місці
+
+    def test_unpinned_is_pinned_again(self):
+        self.add(1)
+        self.run_at(10, 0)
+        TG_CALLS.clear()
+        FAKE_PINNED[0] = None  # користувач відкріпив
+        self.today = ["yes"] * 24
+        self.run_at(10, 10)
+        self.assertTrue(plain(self.calls("editMessageText")[0]["text"]).startswith("📌 Сьогодні відключень немає ✅"))
+        self.assertEqual(self.calls("pinChatMessage")[0]["message_id"], 101)
+
+    def test_deleted_message_resent(self):
+        self.add(1)
+        self.run_at(10, 0)
+        TG_CALLS.clear()
+        orig = check.tg_api
+
+        def api(method, payload):
+            if method == "editMessageText":
+                TG_CALLS.append((method, payload))
+                return {"ok": False, "description": "Bad Request: message to edit not found"}
+            return fake_tg_api(method, payload)
+        check.tg_api = api
+        try:
+            self.today = ["yes"] * 24
+            self.run_at(10, 10)
+        finally:
+            check.tg_api = orig
+        self.assertEqual(len(self.calls("sendMessage")), 1)
+        self.assertEqual(len(self.calls("pinChatMessage")), 1)
+
+    def test_no_today_schedule(self):
+        u = {"street": "вул. Х", "house": "1", "grp": "GPV33.1"}
+        FrozenDT.NOW = DAY
+        self.assertTrue(plain(check.pin_body(u, {})).startswith("📌 Графіка на сьогодні немає на сайті ДТЕК"))
+
 
 
 class BannerTest(unittest.TestCase):

@@ -137,6 +137,27 @@ def tg_send(chat_id, text, keyboard=None, silent=False) -> str:
     return "error"
 
 
+def tg_api(method, payload) -> dict:
+    """Довільний виклик Bot API з повторами при мережевих збоях / 429 / 5xx. -> відповідь Telegram."""
+    res = {"ok": False, "description": "no response"}
+    for attempt in range(3):
+        try:
+            res = http_json(f"https://api.telegram.org/bot{TG_TOKEN}/{method}", payload)
+        except Exception as e:
+            res = {"ok": False, "description": f"network {type(e).__name__}"}
+            time.sleep(2 * (attempt + 1))
+            continue
+        code = res.get("error_code")
+        if code == 429:
+            time.sleep((res.get("parameters") or {}).get("retry_after", 3) + 1)
+            continue
+        if code and code >= 500:
+            time.sleep(2 * (attempt + 1))
+            continue
+        return res
+    return res
+
+
 # ============================================================ сайт ДТЕК
 
 FETCH_JS = r"""
@@ -948,6 +969,81 @@ def svitlo_fact(db, now):
     return {"by_addr": facts, "muted": _flags(db, "svitlo_mute:")}
 
 
+# ============================================================ закріплений графік
+
+PIN_ALL = False  # False — лише адмін (пробний режим); True — усі активні користувачі
+
+
+def pin_eligible(cid) -> bool:
+    return PIN_ALL or (ADMIN_ID and str(cid) == ADMIN_ID)
+
+
+def pin_body(u, days):
+    """Текст закріпленого повідомлення без рядка «Оновлено ДТЕК» (за ним вирішуємо, чи редагувати)."""
+    (d0, _), (d1, _) = today_tomorrow()
+    today = days.get(d0)
+    if today is None:
+        head = "Графіка на сьогодні немає на сайті ДТЕК"
+    else:
+        offs = describe(today)
+        head = "Сьогодні відключень немає ✅" if offs == "відключень немає" else f"Сьогодні без світла: {offs}"
+    grp = f" · група {html.escape(group_name(u['grp']))}" if u.get("grp") else ""
+    lines = [f"📌 <b>{html.escape(head)}</b>\n📍 {html.escape(u['street'] + ', ' + u['house'])}{grp}"]
+    if today is not None:
+        lines.append(day_html(d0, "сьогодні", today))
+        lines.append(day_html(d1, "завтра", days[d1]) if d1 in days
+                     else "<i>Графік на завтра ще не опубліковано</i>")
+    return "\n\n".join(lines)
+
+
+def pin_one(cid, body, update, state):
+    """state: {"id", "body"} або None. -> новий state (або None, якщо не вдалося)."""
+    text = body + "\n\n" + footer_html(update)
+    if state and state.get("id"):
+        chat = tg_api("getChat", {"chat_id": cid})
+        pinned = ((chat.get("result") or {}).get("pinned_message") or {}).get("message_id")
+        res = tg_api("editMessageText", {"chat_id": cid, "message_id": state["id"], "text": text,
+                                         "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}})
+        if res.get("ok") or "not modified" in str(res.get("description", "")):
+            if chat.get("ok") and pinned != state["id"]:  # користувач відкріпив — закріплюємо знову
+                tg_api("pinChatMessage", {"chat_id": cid, "message_id": state["id"], "disable_notification": True})
+            return {"id": state["id"], "body": body}
+        log(f"Закріплений графік {anon(cid)}: не вдалося змінити ({res.get('description')}) — надсилаю новий")
+    LIMITER.wait()
+    res = tg_api("sendMessage", {"chat_id": cid, "text": text, "parse_mode": "HTML",
+                                 "disable_notification": True, "link_preview_options": {"is_disabled": True}})
+    if not res.get("ok"):
+        log(f"Закріплений графік {anon(cid)}: не надіслано ({res.get('description')})")
+        return None
+    mid = res["result"]["message_id"]
+    pr = tg_api("pinChatMessage", {"chat_id": cid, "message_id": mid, "disable_notification": True})
+    if not pr.get("ok"):
+        log(f"Закріплений графік {anon(cid)}: не закріплено ({pr.get('description')})")
+    return {"id": mid, "body": body}
+
+
+def pin_all(db, jobs: dict, update):
+    """jobs: {chat_id: (user_row, days)}. Оновлює лише ті закріплені, де змінився графік (або день)."""
+    if not jobs:
+        return 0
+    states = {r["key"][4:]: json.loads(r["value"]) for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'pin:%'")}
+    todo = {}
+    for cid, (u, days) in jobs.items():
+        body = pin_body(u, days)
+        st = states.get(str(cid))
+        if not st or st.get("body") != body:
+            todo[cid] = (body, st)
+    if not todo:
+        return 0
+    with ThreadPoolExecutor(SEND_THREADS) as ex:
+        res = dict(zip(todo, ex.map(lambda c: pin_one(c, todo[c][0], update, todo[c][1]), todo)))
+    done = [{"k": f"pin:{c}", "v": json.dumps(st, ensure_ascii=False)} for c, st in res.items() if st]
+    if done:
+        db.q("INSERT INTO meta (key, value) SELECT j.value->>'k', j.value->>'v' FROM json_each(?) j WHERE true "
+             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", json.dumps(done, ensure_ascii=False))
+    return len(done)
+
+
 def main() -> int:
     missing = [n for n, v in (("CLOUDFLARE_API_TOKEN", CF_TOKEN), ("CLOUDFLARE_ACCOUNT_ID", CF_ACCOUNT),
                               ("TELEGRAM_BOT_TOKEN", TG_TOKEN)) if not v]
@@ -1004,6 +1100,7 @@ def main() -> int:
         log("⚠️ Список вулиць на сторінці не знайдено")
 
     outbox, updates = {}, {}
+    pin_jobs = {}
 
     def upd(u, **new):
         row = updates.get(u["chat_id"]) or {
@@ -1066,6 +1163,8 @@ def main() -> int:
                 outbox[cid] = [(f"✅ Адресу знайдено: {html.escape(street)}, {html.escape(key)}\n\n"
                                 "⚠️ Але ДТЕК не вказує для цього будинку групу відключень, "
                                 "тому графік відстежити не вийде.", kbs[cid])]
+            if grp and pin_eligible(cid):
+                pin_jobs[cid] = ({**u, "house": key, "grp": grp}, days)
             upd(u, state="active", house=key, grp=grp, last_days=json.dumps(days),
                 last_text=text if grp else None,
                 warn=(0 if u["warn"] is None and grp else u["warn"]))
@@ -1102,6 +1201,8 @@ def main() -> int:
             blocks = [day_html(d, label, days[d]) for d, label in today_tomorrow() if d in days]
 
         text = status_text({**u, "grp": grp}, days, update)
+        if pin_eligible(cid):
+            pin_jobs[cid] = ({**u, "grp": grp}, days)
         if blocks:
             outbox[cid] = [("\n\n".join([header_html(" · ".join(titles), street, house, grp)]
                                         + blocks + [footer_html(update)]), kbs[cid])]
@@ -1156,6 +1257,13 @@ def main() -> int:
             upd(u, state="stopped")
             log(f"{anon(cid)}: заблокував бота — відписано")
     apply_updates(db, list(updates.values()))
+    try:
+        jobs = {c: j for c, j in pin_jobs.items() if results.get(c) in (None, "ok")}
+        pinned_n = pin_all(db, jobs, update)
+        if pinned_n:
+            log(f"Закріплений графік оновлено: {pinned_n}")
+    except Exception as e:  # закріплене повідомлення ніколи не має ламати основну перевірку
+        log(f"Закріплений графік: помилка {type(e).__name__}: {e}")
     delivered = [c for c in sv_intro_new if results.get(c) == "ok"]
     if delivered:
         db.q("INSERT INTO meta (key, value) SELECT 'svitlo_intro:' || j.value, '1' FROM json_each(?) j "
