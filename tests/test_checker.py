@@ -474,8 +474,20 @@ class PinTest(CheckerTest):
         super().setUp()
         self.patches["ADMIN_ID"] = check.ADMIN_ID
         check.ADMIN_ID = self.ADMIN
+        self.patches["PIN_ALL"] = check.PIN_ALL
+        check.PIN_ALL = False
         TG_CALLS.clear()
         FAKE_PINNED[0] = None
+
+    def test_all_users_silently(self):
+        check.PIN_ALL = True
+        self.add(1)
+        self.add(2)
+        self.run_at(0, 50)
+        sends = self.calls("sendMessage")
+        self.assertEqual(sorted(p["chat_id"] for p in sends), [1, 2])
+        self.assertTrue(all(p["disable_notification"] for p in sends))
+        self.assertTrue(all(p["disable_notification"] for p in self.calls("pinChatMessage")))
 
     def calls(self, method):
         return [p for m, p in TG_CALLS if m == method]
