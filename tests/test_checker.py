@@ -81,7 +81,8 @@ class CheckerTest(unittest.TestCase):
 
         def fake_site(streets):
             ts0, ts1 = int(DAY.timestamp()), int((DAY + timedelta(days=1)).timestamp())
-            data = {str(ts0): {"GPV33.1": {str(i + 1): v for i, v in enumerate(self.today)}}}
+            data = {str(ts0): {"GPV33.1": {str(i + 1): v for i, v in enumerate(self.today)},
+                               "GPV1.1": {str(i + 1): v for i, v in enumerate(["yes"] * 24)}}}
             if self.tomorrow:
                 data[str(ts1)] = {"GPV33.1": {str(i + 1): v for i, v in enumerate(self.tomorrow)}}
             return {"fact": {"data": data, "update": "17.11.2026 10:00"},
@@ -466,6 +467,73 @@ ATTACK2 = ("Шановні клієнти! Через атаку на енерг
            "через це стабілізаційні графіки не діють. Енергетики вже працюють, щоб якомога швидше покращити "
            "ситуацію і повернути світло.")
 
+
+class GroupFixTest(CheckerTest):
+    K = "просп. Зразківський|7"
+
+    def setUp(self):
+        super().setUp()
+        self.patches["ADMIN_ID"] = check.ADMIN_ID
+        check.ADMIN_ID = "999"
+
+    def fix(self, val):
+        self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('group_fix', ?)", (json.dumps(val),))
+        self.con.commit()
+
+    def meta(self, key):
+        r = self.con.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return r[0] if r else None
+
+    def test_without_fix_site_group_wins(self):
+        self.houses = {"7": {"sub_type_reason": ["GPV1.1"]}}
+        self.add(1)
+        self.con.execute("DELETE FROM meta WHERE key LIKE 'street:%'")
+        self.run_at(10, 0)
+        self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
+        self.assertEqual(self.row(1)["grp"], "GPV1.1")
+
+    def test_fix_keeps_group(self):
+        self.houses = {"7": {"sub_type_reason": ["GPV1.1"]}}
+        self.add(1)
+        self.fix({self.K: "GPV33.1"})
+        self.run_at(10, 0)
+        self.assertEqual(self.texts(1), [])
+        self.assertEqual(self.row(1)["grp"], "GPV33.1")
+
+    def test_fix_switches_group(self):
+        self.houses = {"7": {"sub_type_reason": ["GPV33.1"]}}
+        self.add(1)
+        self.con.execute("UPDATE users SET grp = 'GPV1.1'")
+        self.con.commit()
+        self.houses = {"7": {"sub_type_reason": ["GPV1.1"]}}
+        self.fix({self.K: "GPV33.1"})
+        self.run_at(10, 0)
+        self.assertIn("Змінилась група (1 → 33)", self.texts(1)[0])
+        self.assertEqual(self.row(1)["grp"], "GPV33.1")
+
+    def test_new_user_gets_fixed_group(self):
+        self.houses = {"7": {"sub_type_reason": ["GPV1.1"]}}
+        self.fix({self.K: "GPV33.1"})
+        self.add(1, state="pending", warn=None)
+        self.run_at(10, 0)
+        self.assertIn("група 33", self.texts(1)[0])
+
+    def test_release_returns_site_group(self):
+        self.houses = {"7": {"sub_type_reason": ["GPV1.1"]}}
+        self.add(1)
+        self.fix({self.K: None})
+        self.run_at(10, 0)
+        self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
+        self.assertEqual(json.loads(self.meta("group_fix")), {})
+
+    def test_site_matches_fix_notifies_admin_once(self):
+        self.houses = {"7": {"sub_type_reason": ["GPV33.1"]}}
+        self.add(1)
+        self.fix({self.K: "GPV33.1"})
+        self.run_at(10, 0)
+        self.assertEqual(len([t for t in self.texts("999") if "можна зняти" in t]), 1)
+        self.run_at(10, 10)
+        self.assertEqual(self.texts("999"), [])
 
 class PinTest(CheckerTest):
     ADMIN = "1"

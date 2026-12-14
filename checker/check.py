@@ -969,6 +969,40 @@ def svitlo_fact(db, now):
     return {"by_addr": facts, "muted": _flags(db, "svitlo_mute:")}
 
 
+# ============================================================ ручна група будинку
+
+def group_fixes(db) -> dict:
+    """meta group_fix: {"вулиця|будинок": "GPV33.1" або None (закріплення щойно знято)}"""
+    rows = db.q("SELECT value FROM meta WHERE key = 'group_fix'")
+    try:
+        return json.loads(rows[0]["value"]) if rows else {}
+    except Exception:
+        return {}
+
+
+def group_fix_after(db, fixes, fix_site, houses_by_street):
+    if not fixes:
+        return
+    active = {k: g for k, g in fixes.items() if g}
+    log(f"Ручна група: будинків {len(active)}")
+    # знятим закріпленням (None) група вже повернулась із сайту — прибираємо їх, якщо вулицю прочитано
+    left = {k: g for k, g in fixes.items() if g or k.split("|", 1)[0] not in houses_by_street}
+    if left != fixes:
+        db.q("UPDATE meta SET value = ? WHERE key = 'group_fix'", json.dumps(left, ensure_ascii=False))
+    notes = {r["key"][15:]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'group_fix_note:%'")}
+    for k, g in active.items():
+        if fix_site.get(k) == g and notes.get(k) != g and ADMIN_ID:
+            addr = k.replace("|", ", ")
+            if tg_send(ADMIN_ID, f"ℹ️ Сайт ДТЕК знову вказує групу <b>{html.escape(group_name(g))}</b> для "
+                                 f"<b>{html.escape(addr)}</b> — ручне закріплення можна зняти: /group_fix") == "ok":
+                db.q("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     f"group_fix_note:{k}", g)
+                log("Ручна група: сайт збігся із закріпленою — повідомлено адміна")
+    for k in notes:
+        if not active.get(k) or (k in fix_site and fix_site[k] != active[k]):
+            db.q("DELETE FROM meta WHERE key = ?", f"group_fix_note:{k}")
+
+
 # ============================================================ закріплений графік
 
 PIN_ALL = True  # False — лише адмін (пробний режим); True — усі активні користувачі
@@ -1073,6 +1107,8 @@ def main() -> int:
     now = datetime.now(KYIV)
     checked = {r["key"][7:]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%'")}
     need = {u["street"] for u in pending} | {u["street"] for u in users if u["state"] == "active" and not u["grp"]}
+    fixes = group_fixes(db)
+    need |= {k.split("|", 1)[0] for k in fixes}  # будинки з ручною групою — щоразу звіряємо з сайтом
     stale = sorted(
         (s for s in {u["street"] for u in users if u["state"] == "active"} - need
          if s not in checked or datetime.fromisoformat(checked[s]) < now - REFRESH_AFTER),
@@ -1101,6 +1137,7 @@ def main() -> int:
 
     outbox, updates = {}, {}
     pin_jobs = {}
+    fix_site = {}  # адреса з ручною групою -> група, яку зараз вказує сайт
 
     def upd(u, **new):
         row = updates.get(u["chat_id"]) or {
@@ -1143,7 +1180,7 @@ def main() -> int:
                                 f"Є, наприклад: {html.escape(sim)}\n\nВведіть номер будинку ще раз.", None)]
                 continue
             groups = houses[key].get("sub_type_reason") or []
-            grp = groups[0] if groups else ""
+            grp = fixes.get(f"{street}|{key}") or (groups[0] if groups else "")
             days = days_for(fact, grp) if grp else {}
             text = status_text({**u, "house": key, "grp": grp}, days, update)
             if grp:
@@ -1173,6 +1210,7 @@ def main() -> int:
 
         # ---------- активний: пошук змін
         grp = u["grp"]
+        site_grp = None
         if resp is not None:  # вулицю щойно перепитали — уточнюємо групу
             key = find_house(houses, house)
             if key is None:
@@ -1180,6 +1218,11 @@ def main() -> int:
             else:
                 groups = houses[key].get("sub_type_reason") or []
                 grp = groups[0] if groups else ""
+                site_grp = grp
+        if fixes.get(f"{street}|{house}"):
+            if site_grp:
+                fix_site[f"{street}|{house}"] = site_grp
+            grp = fixes[f"{street}|{house}"]
         if not grp:
             continue
 
@@ -1257,6 +1300,10 @@ def main() -> int:
             upd(u, state="stopped")
             log(f"{anon(cid)}: заблокував бота — відписано")
     apply_updates(db, list(updates.values()))
+    try:
+        group_fix_after(db, fixes, fix_site, houses_by_street)
+    except Exception as e:
+        log(f"Ручна група: помилка {type(e).__name__}: {e}")
     try:
         jobs = {c: j for c, j in pin_jobs.items() if results.get(c) in (None, "ok")}
         pinned_n = pin_all(db, jobs, update)

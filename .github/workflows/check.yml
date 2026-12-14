@@ -16,6 +16,7 @@ run-name: >-
    || inputs.reason == 'address' && 'Нова адреса'
    || inputs.reason == 'deploy' && 'Після розгортання'
    || inputs.reason == 'broadcast' && 'Розсилка'
+   || inputs.reason == 'group' && 'Ручна група'
    || 'Вручну' }}
 
 concurrency:

@@ -489,6 +489,10 @@ async function onPick(env, chatId, data) {
     await setMeta(env, `adminwait:${chatId}`, JSON.stringify({ kind: "bh_text", to }));
     return send(env, chatId, `📍 <b>${esc(addrText(to))}</b>\n\nНадішліть текст повідомлення наступним повідомленням.`);
   }
+  if (p.purpose === "gf") {
+    await setMeta(env, `adminwait:${chatId}`, JSON.stringify({ kind: "gf_group", to }));
+    return send(env, chatId, `📍 <b>${esc(addrText(to))}</b>\n\nЯку групу закріпити? Надішліть номер, напр. <code>33</code>.`);
+  }
   if (p.purpose === "sv_add") {
     const draft = { ...p.extra, targets: [to] };
     await setMeta(env, `svdraft:${chatId}`, JSON.stringify(draft));
@@ -514,11 +518,83 @@ async function onAdminWait(env, chatId, text) {
     await broadcastPreview(env, chatId, text, w.to);
     return true;
   }
+  if (w.kind === "gf_group") {
+    await setGroupFix(env, chatId, w.to, text.trim());
+    return true;
+  }
   if (w.kind === "sv_label") {
     await addSource(env, chatId, { ...w.draft, kind: "near", label: text.trim() });
     return true;
   }
   return false;
+}
+
+// ---------------------------------------------------------------- адмін: ручна група будинку
+
+// meta group_fix: {"вулиця|будинок": "GPV33.1" | null}. null — закріплення знято, перевірка поверне групу з сайту
+async function getGroupFixes(env) {
+  try {
+    return JSON.parse((await getMeta(env, "group_fix")) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+export function parseGroup(text) {
+  const m = String(text).trim().match(/^(?:гр(?:упа)?\.?\s*)?(\d{1,2})(?:\.(\d))?$/i);
+  return m ? `GPV${Number(m[1])}.${m[2] || 1}` : null;
+}
+
+async function onGroupFix(env, chatId) {
+  const fixes = Object.entries(await getGroupFixes(env)).filter(([, g]) => g);
+  const rows = fixes.map(([k, g], i) => [
+    { text: `❌ Зняти: ${k.replace("|", ", ")} — група ${groupLabel(g)}`, callback_data: `gfx:${i}` },
+  ]);
+  rows.push([{ text: "➕ Закріпити групу для будинку", callback_data: "gfa" }]);
+  const list = fixes.length
+    ? fixes.map(([k, g]) => `• ${esc(k.replace("|", ", "))} — група <b>${esc(groupLabel(g))}</b>`).join("\n")
+    : "Зараз жодної.";
+  return send(
+    env,
+    chatId,
+    `📌 <b>Ручні групи</b>\n\nДля цих будинків бот бере групу не із сайту ДТЕК, а закріплену вручну:\n${list}`,
+    { reply_markup: { inline_keyboard: rows } }
+  );
+}
+
+async function setGroupFix(env, chatId, to, text) {
+  const g = parseGroup(text);
+  if (!g) {
+    await setMeta(env, `adminwait:${chatId}`, JSON.stringify({ kind: "gf_group", to }));
+    return send(env, chatId, "Не схоже на номер групи. Надішліть число, напр. <code>33</code>.");
+  }
+  const fixes = await getGroupFixes(env);
+  fixes[`${to.street}|${to.house}`] = g;
+  await setMeta(env, "group_fix", JSON.stringify(fixes));
+  const fast = await triggerCheck(env, "group");
+  return send(
+    env,
+    chatId,
+    `✅ Для <b>${esc(addrText(to))}</b> закріплено групу <b>${esc(groupLabel(g))}</b>.\n\n` +
+      `Мешканці отримають графік цієї групи ${fast ? "за хвилину-дві" : "під час наступної перевірки (до 10 хв)"}. ` +
+      "Якщо сайт ДТЕК знову вкаже цю групу, я напишу, що закріплення можна зняти.\n\nЗняти — /group_fix"
+  );
+}
+
+async function onGroupFixCallback(env, chatId, data) {
+  if (data === "gfa") return askAddress(env, chatId, "gf", null, "🏠 Для якого будинку закріпити групу?");
+  const fixes = await getGroupFixes(env);
+  const k = Object.entries(fixes).filter(([, g]) => g)[Number(data.slice(4))]?.[0];
+  if (!k) return send(env, chatId, "Список змінився — надішліть /group_fix ще раз.");
+  fixes[k] = null;
+  await setMeta(env, "group_fix", JSON.stringify(fixes));
+  const fast = await triggerCheck(env, "group");
+  return send(
+    env,
+    chatId,
+    `✅ Закріплення для <b>${esc(k.replace("|", ", "))}</b> знято. Бот поверне групу із сайту ДТЕК ` +
+      `${fast ? "за хвилину-дві" : "під час наступної перевірки (до 10 хв)"}.`
+  );
 }
 
 // ---------------------------------------------------------------- адмін: розсилка
@@ -922,6 +998,7 @@ async function onMessage(env, msg) {
           ? "\n\n<b>Адмін:</b>\n• /broadcast текст — повідомлення всім активним\n" +
             "• /broadcast_house [текст] — лише одному будинку (вибір кнопками)\n• /stats — статистика\n" +
             "• /svitlo_list — джерела Світлобота; /svitlo_add посилання — додати; /svitlo_on, /svitlo_off, /svitlo_remove\n" +
+            "• /group_fix — закріпити групу для будинку вручну (якщо сайт ДТЕК вказує не ту)\n" +
             "• відповісти на відгук — Reply на повідомлення з відгуком"
           : "")
     );
@@ -932,6 +1009,7 @@ async function onMessage(env, msg) {
     return onSvitloCmd(env, chatId, user, cmd, text);
   }
   if (cmd === "/remind" && isAdmin(env, chatId)) return onRemind(env, chatId);
+  if (cmd === "/group_fix" && isAdmin(env, chatId)) return onGroupFix(env, chatId);
 
   if (!user) return askStreet(env, chatId, WELCOME);
   if (cmd) return send(env, chatId, HELP);
@@ -965,6 +1043,10 @@ async function onCallback(env, cb) {
   if (data.startsWith("pk:") && isAdmin(env, chatId)) {
     await clearButtons();
     return onPick(env, chatId, data);
+  }
+  if ((data === "gfa" || data.startsWith("gfx:")) && isAdmin(env, chatId)) {
+    await clearButtons();
+    return onGroupFixCallback(env, chatId, data);
   }
   if (/^sv(k|on|off|rm):/.test(data) && isAdmin(env, chatId)) {
     await clearButtons();

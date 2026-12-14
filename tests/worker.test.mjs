@@ -306,6 +306,30 @@ describe("адмін: /broadcast і /stats", () => {
     const bc = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'broadcast'").get().value);
     assert.deepEqual(bc.to, { street: "просп. Зразківський", house: "9" });
   });
+  test("/group_fix: закріпити групу, помилка вводу, зняти", async () => {
+    addActive(ADMIN);
+    addActive(2, { house: "9" });
+    await msg(2, "/group_fix");
+    assert.doesNotMatch(plain(last()), /Ручні групи/);
+    await msg(ADMIN, "/group_fix");
+    assert.match(plain(last()), /Зараз жодної/);
+    await tap(ADMIN, "gfa");
+    const kb = last().reply_markup.inline_keyboard;
+    await tap(ADMIN, kb.find((r) => r[0].text.startsWith("просп. Зразківський, 9"))[0].callback_data);
+    assert.match(plain(last()), /Яку групу закріпити/);
+    await msg(ADMIN, "abc");
+    assert.match(plain(last()), /Не схоже на номер групи/);
+    await msg(ADMIN, "33");
+    assert.match(plain(last()), /закріплено групу 33/);
+    let fx = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'group_fix'").get().value);
+    assert.deepEqual(fx, { "просп. Зразківський|9": "GPV33.1" });
+    await msg(ADMIN, "/group_fix");
+    assert.match(plain(last()), /просп\. Зразківський, 9 — група 33/);
+    await tap(ADMIN, last().reply_markup.inline_keyboard[0][0].callback_data);
+    assert.match(plain(last()), /Закріплення для просп\. Зразківський, 9 знято/);
+    fx = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'group_fix'").get().value);
+    assert.deepEqual(fx, { "просп. Зразківський|9": null });
+  });
   test("/stats рахує стани", async () => {
     addActive(ADMIN, { warn: 1 });
     addActive(1);
