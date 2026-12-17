@@ -736,7 +736,8 @@ def observe(db, users, houses_by_street, banner, now):
 # ============================================================ банер ДТЕК (екстрені / аварії по місту)
 
 BANNER_TRIAL = True  # пробний режим: повідомлення бачить лише адмін, користувачам нічого не надсилається
-BANNER_MODE_LABEL = {"normal": "звичайний", "emergency": "екстрені", "accident": "аварія", "unknown": "невідомий"}
+BANNER_MODE_LABEL = {"normal": "звичайний", "emergency": "екстрені", "accident": "аварія",
+                     "service": "технічні роботи на сайті", "unknown": "невідомий"}
 
 
 def classify_banner(text: str) -> str:
@@ -751,6 +752,9 @@ def classify_banner(text: str) -> str:
         return "emergency"  # графіки не діють, районів не названо — по всьому місту
     if "діють стабілізаційні" in t:
         return "normal"
+    # технічні роботи на сайті ДТЕК — про стан графіків нічого не каже, тож режим не змінюється і нікого не турбуємо
+    if re.search(r"технічні роботи|тимчасово недоступн", t):
+        return "service"
     return "unknown"
 
 
@@ -830,7 +834,7 @@ def banner_watch(db, banner, admin_days, now, quiet):
     # той самий текст пропускаємо, якщо правила його розпізнають так само, як минулого разу
     if prev and prev.get("text") == banner and prev.get("cls") == mode:
         return
-    new_mode = prev["mode"] if (mode == "unknown" and prev) else mode
+    new_mode = prev["mode"] if (mode in ("unknown", "service") and prev) else (mode if mode != "service" else "normal")
     # як ДТЕК назвав відключення на початку — для повідомлення про кінець
     if mode == "emergency" and not (prev and prev.get("mode") == "emergency"):
         kind = outage_kind(banner)

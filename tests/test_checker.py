@@ -630,6 +630,10 @@ class PinTest(CheckerTest):
 
 
 
+SERVICE = ("Шановні клієнти! Ми проводимо технічні роботи, деякі сервіси тимчасово недоступні. "
+           "Повідомляйте про відсутність світла в чат-боті Viber або Telegram")
+
+
 class BannerTest(unittest.TestCase):
     ADMIN = "42"  # як у секреті ADMIN_CHAT_ID
     # спільне оточення з CheckerTest, але без його тестів
@@ -649,6 +653,7 @@ class BannerTest(unittest.TestCase):
         self.assertEqual(check.classify_banner(ATTACK), "emergency")
         self.assertEqual(check.classify_banner(ACCID), "accident")
         self.assertEqual(check.classify_banner("Шановні клієнти! Щось зовсім нове."), "unknown")
+        self.assertEqual(check.classify_banner(SERVICE), "service")
         self.assertEqual(check.classify_banner(ATTACK2), "emergency")
 
     def test_first_run_silent_then_emergency_and_back(self):
@@ -702,6 +707,24 @@ class BannerTest(unittest.TestCase):
         self.assertNotIn("Пробний режим", self.texts(self.ADMIN)[0])
         self.banner = NORMAL
         self.run_at(9, 20)
+        self.assertIn("Екстрені відключення скасовано", self.texts(self.ADMIN)[0])  # режим екстрених зберігся
+
+    def test_site_maintenance_silent_mode_kept(self):
+        self.banner = NORMAL
+        self.run_at(9, 0)
+        self.banner = SERVICE
+        self.run_at(9, 10)
+        self.assertEqual(self.texts(self.ADMIN), [])
+        self.banner = NORMAL
+        self.run_at(9, 20)
+        self.assertEqual(self.texts(self.ADMIN), [])  # повернення до звичайного — без повідомлень
+        self.banner = EMERG
+        self.run_at(9, 30)
+        self.banner = SERVICE
+        self.run_at(9, 40)
+        self.assertEqual(self.texts(self.ADMIN), [])
+        self.banner = NORMAL
+        self.run_at(9, 50)
         self.assertIn("Екстрені відключення скасовано", self.texts(self.ADMIN)[0])  # режим екстрених зберігся
 
     def test_night_silent(self):
