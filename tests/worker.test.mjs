@@ -735,6 +735,20 @@ describe("Світлобот (пробний режим)", () => {
     );
   });
 
+  test("світло дали за ≤10 хв до кінця відключення — вважаємо, що за графіком", () => {
+    const h = Array.from({ length: 24 }, (_, i) => (i >= 16 && i < 20 ? "no" : i === 23 ? "no" : "yes"));
+    const days = JSON.stringify({ "2026-12-20": h }); // відключення 16:00–20:00 і 23:00–24:00
+    const on = (hh, mm) => ({ on: true, date: "2026-12-20", minute: hh * 60 + mm, dur: 266 });
+    assert.match(plain({ text: svitloText(on(19, 58), null, null, false, days) }), /📅 Наступне відключення за графіком: 23:00–24:00$/);
+    assert.match(plain({ text: svitloText(on(19, 50), null, null, false, days) }), /📅 Наступне відключення за графіком: 23:00–24:00$/);
+    assert.match(plain({ text: svitloText(on(19, 45), null, null, false, days) }), /світло дали раніше, можуть знову вимкнути$/);
+    const at = new Date(Date.UTC(2026, 11, 20, 17, 59)); // 19:59 Київ
+    assert.match(plain({ text: factText(on(19, 58), days, at) }), /📅 За графіком вимкнуть о 23:00 — через 3 год 1 хв$/);
+    // вимкнули за ≤10 хв до початку — за графіком, а не «поза графіком»
+    const off = { on: false, date: "2026-12-20", minute: 15 * 60 + 52 };
+    assert.match(plain({ text: svitloText(off, scheduleAt(days, off.date, off.minute), null, false, days) }), /За графіком світла не буде до 20:00/);
+  });
+
   test("тривалість з днями", () => {
     const p = post(300, "2026-12-11T14:37:00+00:00", "🔴 16:33 Світло зникло", "🕓 Воно було 1д 2год 17хв");
     assert.equal(parseSvitlo(p)[0].dur, 24 * 60 + 2 * 60 + 17);

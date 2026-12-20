@@ -1250,17 +1250,20 @@ function svitloHalves(lastDaysJson, date) {
 }
 
 // Наступне відключення після моменту (дата, хвилина): рядок для повідомлення «з'явилося»
+const SVITLO_EARLY_MIN = 10; // світло дали не раніше, ніж за стільки хвилин до кінця відключення, — це «за графіком»
 export function nextOutageLine(lastDaysJson, date, minute) {
   const g = svitloHalves(lastDaysJson, date);
   if (!g) return "";
   const cur = Math.floor(minute / 30);
+  let i = cur + 1;
   if (g.h[cur] === "-") {
-    // світло дали посеред відключення за графіком
     let b = cur;
     while (b < g.h.length && g.h[b] === "-") b++;
-    return `📅 За графіком відключення до ${untilTime(b)} — світло дали раніше, можуть знову вимкнути`;
+    // світло дали посеред відключення за графіком; за ≤10 хв до кінця — вважаємо, що за графіком
+    if (b * 30 - minute > SVITLO_EARLY_MIN)
+      return `📅 За графіком відключення до ${untilTime(b)} — світло дали раніше, можуть знову вимкнути`;
+    i = b;
   }
-  let i = cur + 1;
   while (i < g.h.length && g.h[i] !== "-") i++;
   if (i >= g.h.length) {
     return g.tomorrow ? "📅 До кінця завтрашнього дня відключень за графіком немає" : "📅 Сьогодні відключень за графіком більше немає";
@@ -1450,6 +1453,14 @@ export function factText(fact, lastDaysJson, now = new Date()) {
     const cross = a < 0 || b > 48;
     const from = a < 0 ? `${hhmm(a + 48)} учора` : `${hhmm(a)}${cross ? " сьогодні" : ""}`;
     const to = b > 48 ? `${hhmm(b)} завтра` : `${b === 48 ? "24:00" : hhmm(b)}${cross && b < 48 ? " сьогодні" : ""}`;
+    if (returnedEarly && b * 30 - factAbs <= SVITLO_EARLY_MIN) {
+      // дали щонайбільше за 10 хв до кінця відключення — за графіком: показуємо наступне відключення
+      let c = b;
+      while (c < g.h.length && g.h[c] !== "-") c++;
+      return `${head}\n` + (c >= g.h.length
+        ? "📅 За графіком світло до кінця доби"
+        : `📅 За графіком вимкнуть о ${hhmm(c)}${c > 48 ? " завтра" : ""} — через ${fmtLeft(c * 30 - k.minute)}`);
+    }
     line = returnedEarly
       ? `📅 За графіком відключення до ${untilTime(b)} — світло дали раніше, можуть знову вимкнути`
       : `📅 За графіком відключення з ${from} до ${to}, але світло поки не вимикали — можуть вимкнути будь-якої миті`;
