@@ -128,9 +128,9 @@ jobs:
                 '{commands:($c + [{command:"broadcast",description:"Повідомлення всім (адмін)"},{command:"broadcast_house",description:"Повідомлення мешканцям вибраного будинку (адмін)"},{command:"stats",description:"Статистика (адмін)"},{command:"remind",description:"Нагадати тим, хто не завершив реєстрацію (адмін)"},{command:"svitlo_list",description:"Джерела Світлобота (адмін)"},{command:"svitlo_add",description:"Додати Світлобот для будинку (адмін)"},{command:"svitlo_on",description:"Увімкнути Світлобот для мешканців (адмін)"},{command:"svitlo_off",description:"Вимкнути Світлобот для мешканців (адмін)"},{command:"svitlo_remove",description:"Прибрати джерело Світлобота (адмін)"},{command:"group_fix",description:"Закріпити групу для будинку вручну (адмін)"}]), scope:{type:"chat",chat_id:($id|tonumber)}}')" >/dev/null
           fi
           curl -fsS --retry 4 --retry-all-errors --retry-delay 3 "$TG/setMyShortDescription" -H "Content-Type: application/json" \
-            -d '{"short_description":"Сповіщення про зміни графіка відключень ДТЕК Київські електромережі за вашою адресою"}' >/dev/null
+            -d '{"short_description":"⚡ Графік відключень ДТЕК за вашою адресою — без постійних перевірок сайту. Лише Київ · неофіційний бот"}' >/dev/null
           curl -fsS --retry 4 --retry-all-errors --retry-delay 3 "$TG/setMyDescription" -H "Content-Type: application/json" \
-            -d '{"description":"⚡ Стежу за графіком відключень ДТЕК Київські електромережі за вашою адресою і пишу, коли графік на сьогодні змінюється або з'"'"'являється графік на завтра.\n\nНатисніть «Почати», щоб вказати адресу."}' >/dev/null
+            -d '{"description":"⚡ Графік відключень світла за вашою адресою в Києві — з повідомленнями про кожну зміну.\n\n📡 Дані беру напряму з офіційного сайту ДТЕК Київські електромережі. Щойно графік зміниться чи з'"'"'явиться на завтра — одразу напишу.\n\nℹ️ Це незалежний бот, а не офіційний бот ДТЕК. Працює лише для міста Києва.\n\nНатисніть «Почати», щоб вказати адресу."}' >/dev/null
           echo "Telegram підключено ✅"
 
       - name: Перша перевірка
