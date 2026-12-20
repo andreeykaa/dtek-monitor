@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, time as dtime
+from datetime import date, datetime, timedelta, time as dtime
 from zoneinfo import ZoneInfo
 
 URL = "https://www.dtek-kem.com.ua/ua/shutdowns"
@@ -61,6 +61,7 @@ HALF = {
 }
 PERIOD = {"+": ("🟢", "світло"), "-": ("🔴", "без світла"), "?": ("🟡", "можливо без світла")}
 WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
+WEEKDAYS_FULL = ["понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя"]
 
 
 def anon(chat_id) -> str:
@@ -1020,11 +1021,13 @@ def pin_body(u, days):
     """Текст закріпленого повідомлення без рядка «Оновлено ДТЕК» (за ним вирішуємо, чи редагувати)."""
     (d0, _), (d1, _) = today_tomorrow()
     today = days.get(d0)
+    dt = date.fromisoformat(d0)
+    when = f"Сьогодні, {WEEKDAYS_FULL[dt.weekday()]}, {dt:%d.%m}"
     if today is None:
-        head = "Графіка на сьогодні немає на сайті ДТЕК"
+        head = f"{when} — графіка немає на сайті ДТЕК"
     else:
         offs = describe(today)
-        head = "Сьогодні відключень немає ✅" if offs == "відключень немає" else f"Сьогодні без світла: {offs}"
+        head = f"{when} — відключень немає ✅" if offs == "відключень немає" else f"{when} — без світла: {offs}"
     grp = f" · група {html.escape(group_name(u['grp']))}" if u.get("grp") else ""
     lines = [f"📌 <b>{html.escape(head)}</b>\n📍 {html.escape(u['street'] + ', ' + u['house'])}{grp}"]
     if today is not None:

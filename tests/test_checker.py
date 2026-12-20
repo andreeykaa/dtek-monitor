@@ -568,7 +568,7 @@ class PinTest(CheckerTest):
         self.assertEqual([p["chat_id"] for p in sends], [1])
         self.assertTrue(sends[0]["disable_notification"])
         t = plain(sends[0]["text"])
-        self.assertTrue(t.startswith("📌 Сьогодні без світла: 13:00–18:00, 22:00–24:00\n📍 просп. Зразківський, 7 · група 33"))
+        self.assertTrue(t.startswith("📌 Сьогодні, вівторок, 17.11 — без світла: 13:00–18:00, 22:00–24:00\n📍 просп. Зразківський, 7 · група 33"))
         self.assertIn("🔴 13:00–18:00 · без світла 5 год", t)
         self.assertIn("Графік на завтра ще не опубліковано", t)
         self.assertIn("Оновлено ДТЕК: 17.11.2026 10:00", t)
@@ -600,7 +600,7 @@ class PinTest(CheckerTest):
         FAKE_PINNED[0] = None  # користувач відкріпив
         self.today = ["yes"] * 24
         self.run_at(10, 10)
-        self.assertTrue(plain(self.calls("editMessageText")[0]["text"]).startswith("📌 Сьогодні відключень немає ✅"))
+        self.assertTrue(plain(self.calls("editMessageText")[0]["text"]).startswith("📌 Сьогодні, вівторок, 17.11 — відключень немає ✅"))
         self.assertEqual(self.calls("pinChatMessage")[0]["message_id"], 101)
 
     def test_deleted_message_resent(self):
@@ -626,7 +626,7 @@ class PinTest(CheckerTest):
     def test_no_today_schedule(self):
         u = {"street": "вул. Х", "house": "1", "grp": "GPV33.1"}
         FrozenDT.NOW = DAY
-        self.assertTrue(plain(check.pin_body(u, {})).startswith("📌 Графіка на сьогодні немає на сайті ДТЕК"))
+        self.assertTrue(plain(check.pin_body(u, {})).startswith("📌 Сьогодні, вівторок, 17.11 — графіка немає на сайті ДТЕК"))
 
 
 
