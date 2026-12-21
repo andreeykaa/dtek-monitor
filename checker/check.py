@@ -897,6 +897,7 @@ def worker_report(db, now):
     age = lambda iso: (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds() / 60
     for n, src in enumerate(json.loads(rows.get("svitlo_sources") or "[]"), 1):
         tag = f"Світлобот {n} ({'мешканцям' if src.get('live') else 'пробний'})"
+        qlen = len(json.loads(rows.get("sv_queue") or "[]"))
         raw = rows.get(f"svitlo_status:{src['id']}")
         if not raw:
             log(f"{tag}: стану ще немає")
@@ -908,6 +909,9 @@ def worker_report(db, now):
             sent = st.get("sent") or {}
             cnt = f" {sent.get('n', 0)} з {sent['of']}" if "of" in sent else ""
             q = f", у черзі {sent['queued']}" if sent.get("queued") else ""
+            if sent.get("queued") and not qlen:  # черга вже розіслана — стан джерела про це не знає
+                sent = {**sent, "ok": True, "n": sent.get("of", sent.get("n", 0))}
+                cnt = f" {sent['n']} з {sent['of']} (частину — з черги)" if "of" in sent else ""
             sent_s = (f"надіслано{cnt} ✓" if sent.get("ok") else
                       f"надіслано{cnt}{q}" if sent.get("n") else
                       f"НЕ надіслано{cnt}{', повтор із черги' if sent.get('retry') or sent.get('queued') else ''}")
