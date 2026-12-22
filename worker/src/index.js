@@ -1010,6 +1010,7 @@ async function onMessage(env, msg, origin) {
   }
   if (cmd === "/remind" && isAdmin(env, chatId)) return onRemind(env, chatId);
   if (cmd === "/group_fix" && isAdmin(env, chatId)) return onGroupFix(env, chatId);
+  if (cmd === "/beacon" && isAdmin(env, chatId)) return onBeaconCmd(env, chatId);
   if (cmd === "/beacon_add" && isAdmin(env, chatId)) return onBeaconAdd(env, chatId, origin);
 
   if (!user) return askStreet(env, chatId, WELCOME);
@@ -1052,6 +1053,10 @@ async function onCallback(env, cb) {
   if (/^sv(k|on|off|rm):/.test(data) && isAdmin(env, chatId)) {
     await clearButtons();
     return onSourceCallback(env, chatId, data);
+  }
+  if ((data === "bm:home" || data === "bm:away") && isAdmin(env, chatId)) {
+    await clearButtons();
+    return setBeaconMode(env, chatId, data.slice(3));
   }
   if (data.startsWith("bh:") && isAdmin(env, chatId)) {
     // відповідь на запитання маячка; врахує її найближчий запуск cron
@@ -1676,6 +1681,7 @@ async function onBeacon(env) {
 
 // ---------------------------------------------------------------- маячок, прив'язаний до будинку
 // Вмикається лише за наявності meta beacon_cfg = {target: {street, house}, mode: "home" | "away"}; без неї маячок тестовий.
+// Створює її кнопка «Я вдома» в /beacon.
 // Поки що пробний режим: повідомлення бачить лише адмін, мешканці отримують Світлобот, як і раніше.
 // home — головний маячок, Світлобот сусіднього будинку тихо підтверджує; away — маячок ігноруємо.
 
@@ -1752,6 +1758,41 @@ export function beaconAskText(kind, since, src) {
   return kind === "off"
     ? `⚡ <b>У вас немає світла з ${time}, а ${at} є</b>\nСвітла немає в усьому будинку?`
     : `⚡ <b>${at[0].toUpperCase()}${at.slice(1)} світло є з ${time}, а у вас ще немає</b>\nУ будинку вже є світло?`;
+}
+
+const BEACON_TRIAL = "🧪 Пробний режим: повідомлення маячка бачите лише ви";
+const BEACON_MODE = { home: "🏠 Я вдома", away: "🧳 Я поїхав" };
+
+// Адмін: /beacon — стан маячка і перемикач режиму
+async function onBeaconCmd(env, chatId) {
+  const cfg = JSON.parse((await getMeta(env, "beacon_cfg")) || "null");
+  const sig = JSON.parse((await getMeta(env, "beacon_sig")) || "null");
+  const lines = [`📡 <b>Маячок: ${cfg ? esc(addrText(cfg.target)) : "тестовий"}</b>`];
+  if (cfg) lines.push(`Режим: ${BEACON_MODE[cfg.mode]}`);
+  if (sig) {
+    const day = kyivNow(new Date(sig.at)).date;
+    const date = day === kyivNow().date ? "" : `${day.slice(8)}.${day.slice(5, 7)} `;
+    lines.push(`Останній сигнал ${date}о ${kyivTime(sig.at)}: ${sig.on ? "світло є" : "світла немає"}`);
+  }
+  if (cfg) lines.push("", BEACON_TRIAL);
+  const to = cfg?.mode === "home" ? "away" : "home";
+  return send(env, chatId, lines.join("\n"), {
+    reply_markup: { inline_keyboard: [[{ text: BEACON_MODE[to], callback_data: `bm:${to}` }]] },
+  });
+}
+
+async function setBeaconMode(env, chatId, mode) {
+  const cfg = JSON.parse((await getMeta(env, "beacon_cfg")) || "null");
+  if (!cfg) {
+    if (mode !== "home") return; // тестовий маячок прив'язує лише «Я вдома»
+    await setMeta(env, "beacon_house", null);
+  }
+  await setMeta(env, "beacon_cfg", JSON.stringify({ target: cfg?.target || LEGACY_SOURCE.targets[0], mode }));
+  const text =
+    mode === "home"
+      ? "Маячок увімкнено. Телефон має бути в розетці й підключений до Wi-Fi."
+      : "Маячок вимкнено, мешканці отримують дані Світлобота. Тепер можна вимикати телефон із розетки.";
+  return send(env, chatId, `${mode === "home" ? "🏠" : "🧳"} <b>Режим «${BEACON_MODE[mode].slice(3)}»</b>\n${text}\n\n${BEACON_TRIAL}`);
 }
 
 async function onBeaconHouse(env, row) {

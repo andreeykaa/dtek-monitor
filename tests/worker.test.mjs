@@ -1126,6 +1126,42 @@ describe("маячок у будинку: пробний режим", () => {
     assert.equal(sent.length, 1);
   });
 
+  test("/beacon: тестовий → «Я вдома» → «Я поїхав»; лише адмін", async () => {
+    const cmd = (id) => call({ message: { chat: { id, type: "private" }, text: "/beacon" } });
+    const tap = (id, data) => call({ callback_query: { id: "1", data, message: { message_id: 1, chat: { id } } } });
+    const btn = () => sent.at(-1).reply_markup.inline_keyboard[0][0];
+    await cmd(7);
+    await tap(7, "bm:home");
+    assert.ok(!sent.some((m) => /Маячок/.test(m.text)));
+    assert.equal(meta("beacon_cfg"), null);
+
+    put("beacon_sig", { on: 1, since: ago(900), at: new Date().toISOString() });
+    await cmd(ADMIN);
+    assert.match(sent.at(-1).text, /^📡 <b>Маячок: тестовий<\/b>\nОстанній сигнал о \d\d:\d\d: світло є$/);
+    assert.equal(btn().text, "🏠 Я вдома");
+    await tap(ADMIN, "bm:away"); // без прив'язки нічого не робить
+    assert.equal(meta("beacon_cfg"), null);
+
+    await tap(ADMIN, "bm:home");
+    assert.deepEqual(meta("beacon_cfg"), { target: TARGET, mode: "home" });
+    assert.match(sent.at(-1).text, /^🏠 <b>Режим «Я вдома»<\/b>\nМаячок увімкнено\./);
+    const n = sent.length;
+    await tick();
+    assert.equal(sent.length, n); // перше читання — тихо
+    await cmd(ADMIN);
+    assert.match(sent.at(-1).text, /^📡 <b>Маячок: просп\. Зразківський, 7<\/b>\nРежим: 🏠 Я вдома\nОстанній сигнал/);
+    assert.match(sent.at(-1).text, /🧪 Пробний режим: повідомлення маячка бачите лише ви$/);
+    assert.equal(btn().text, "🧳 Я поїхав");
+
+    await tap(ADMIN, "bm:away");
+    assert.equal(meta("beacon_cfg").mode, "away");
+    assert.match(sent.at(-1).text, /^🧳 <b>Режим «Я поїхав»<\/b>\nМаячок вимкнено/);
+    put("beacon_sig", { on: 1, since: ago(3000), at: ago(1500) });
+    await cmd(ADMIN);
+    assert.match(sent.at(-1).text, /Останній сигнал \d\d\.\d\d о \d\d:\d\d: світло є/);
+    assert.equal(btn().text, "🏠 Я вдома");
+  });
+
   test("поїхав — ні повідомлень, ні «мовчить»", async () => {
     setup(30, "away");
     put("beacon_sig", { on: 0, since: ago(60), at: ago(40) });
