@@ -5,12 +5,16 @@ import { esc, send } from "./telegram.js";
 import { setUser, setMeta, getMeta } from "./db.js";
 import { whenLight } from "./schedule.js";
 import { factText } from "./svitlo-text.js";
+import { getEmergency, EMERGENCY_NOW_TEXT, EMERGENCY_MARK } from "./emergency.js";
 import { svitloFact } from "./svitlo.js";
 
 export async function showNow(env, chatId, user) {
   if (!user || user.state !== "active") return showStatus(env, chatId, user);
   const fact = await svitloFact(env, user);
-  const text = fact ? factText(fact, user.last_days) : whenLight(user.last_days);
+  const emergency = await getEmergency(env);
+  let text;
+  if (fact) text = factText(fact, user.last_days, new Date(), !!emergency);
+  else text = emergency ? EMERGENCY_NOW_TEXT : whenLight(user.last_days);
   return send(env, chatId, text, { reply_markup: kbFor(user) });
 }
 
@@ -29,7 +33,8 @@ export async function showStatus(env, chatId, user) {
       reply_markup: kbFor(user),
     });
   }
-  return send(env, chatId, user.last_text, { reply_markup: kbFor(user) });
+  const mark = (await getEmergency(env)) ? `${EMERGENCY_MARK}\n\n` : "";
+  return send(env, chatId, mark + user.last_text, { reply_markup: kbFor(user) });
 }
 
 export async function setWarn(env, chatId, user, on) {

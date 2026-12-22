@@ -1,0 +1,74 @@
+// Аварійний режим: графіки не діють. Вмикає й вимикає адмін (/emergency_on, /emergency_off).
+// Стан — meta emergency = {at} (немає ключа — режим вимкнено). Його ж читає перевірка (checker/emergency.py).
+
+import { send } from "./telegram.js";
+import { getMeta, setMeta } from "./db.js";
+import { triggerCheck } from "./github.js";
+import { kyivTime } from "./schedule.js";
+
+export const EMERGENCY_ON_TEXT =
+  "🚨 <b>Графіки відключень тимчасово не діють</b>\n\n" +
+  "Через атаку на енергетику світло можуть вимикати й вмикати без графіка. " +
+  "Попередження за 30 хв поки не надсилаю. Напишу, коли графіки знову діятимуть.";
+export const EMERGENCY_OFF_TEXT = "✅ <b>Графіки знову діють</b>"; // «Зараз за графіком: …» кожному додає перевірка
+export const EMERGENCY_NOW_TEXT =
+  "🚨 <b>Графіки зараз не діють</b>\nКоли дадуть світло, невідомо. Напишу, щойно графіки повернуться.";
+export const EMERGENCY_MARK = "🚨 <b>Графіки тимчасово не діють</b>"; // над графіком
+
+export const getEmergency = async (env) => JSON.parse((await getMeta(env, "emergency")) || "null");
+
+const button = (text, data) => [{ text, callback_data: data }];
+
+export async function onEmergencyCmd(env, chatId, on) {
+  const cur = await getEmergency(env);
+  if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено.");
+  const preview = `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${on ? EMERGENCY_ON_TEXT : EMERGENCY_OFF_TEXT}` +
+    (on ? "" : "\n\nЗараз за графіком: <i>стан для адреси користувача</i>.");
+  const rows = on
+    ? cur
+      ? [button("📤 Надіслати всім", "em:on:all")]
+      : [button("🚨 Увімкнути й надіслати всім", "em:on:all"), button("🔕 Увімкнути без розсилки", "em:on:quiet")]
+    : [button("✅ Вимкнути й надіслати всім", "em:off:all"), button("🔕 Вимкнути без розсилки", "em:off:quiet")];
+  const head = on && cur ? `🚨 Аварійний режим уже ввімкнено (з ${kyivTime(cur.at)}).\n\n` : "";
+  return send(env, chatId, head + preview, {
+    reply_markup: { inline_keyboard: [...rows, button("Скасувати", "em:no")] },
+  });
+}
+
+export async function onEmergencyCallback(env, chatId, data) {
+  if (data === "em:no") return send(env, chatId, "Скасовано.");
+  const [, dir, who] = data.split(":");
+  const on = dir === "on";
+  const cur = await getEmergency(env);
+  if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено."); // повторне натискання старої кнопки
+
+  // розсилку адміна, що ще чекає в черзі, не затираємо; власну застарілу — прибираємо
+  const queued = JSON.parse((await getMeta(env, "broadcast")) || "null");
+  if (who === "all" && queued && !queued.emergency) {
+    return send(env, chatId, "Попередня розсилка ще не пішла. Спробуйте за кілька хвилин або виберіть варіант без розсилки.");
+  }
+  if (on) await setMeta(env, "emergency", JSON.stringify(cur || { at: new Date().toISOString() }));
+  else await setMeta(env, "emergency", null);
+  if (who === "all") {
+    await setMeta(
+      env,
+      "broadcast",
+      JSON.stringify({
+        html: on ? EMERGENCY_ON_TEXT : EMERGENCY_OFF_TEXT,
+        to: null, admin: chatId, at: new Date().toISOString(), emergency: true, status: !on,
+      })
+    );
+  } else if (queued?.emergency) await setMeta(env, "broadcast", null);
+
+  const fast = await triggerCheck(env, "emergency");
+  const when = fast ? "за 1–2 хвилини" : "з найближчою перевіркою (до 10 хв)";
+  return send(
+    env,
+    chatId,
+    (on
+      ? `🚨 <b>Аварійний режим увімкнено.</b>\n«Коли світло?» уже показує, що графіки не діють. Попередження замовкнуть, а закріплений графік оновиться ${when}.`
+      : `✅ <b>Аварійний режим вимкнено.</b>\n«Коли світло?» знову показує графік. Попередження й закріплений графік повернуться ${when}.`) +
+      (who === "all" ? "\n\n⏳ Тоді ж піде й розсилка, надішлю звіт." : "\n\nКористувачам нічого не надіслано.") +
+      (on ? "\n\nВимкнути — /emergency_off" : "")
+  );
+}

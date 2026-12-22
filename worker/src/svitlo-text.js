@@ -130,12 +130,15 @@ export function svitloIntro(src, target, forNew = false) {
   );
 }
 
-export function factText(fact, lastDaysJson, now = new Date()) {
+const EMERGENCY_FACT_LINE = "🚨 Графіки зараз не діють"; // замість рядка «за графіком»
+
+export function factText(fact, lastDaysJson, now = new Date(), emergency = false) {
   const k = kyivNow(now);
   const when = fact.date === k.date ? hmMin(fact.minute) : `${fact.date.slice(8, 10)}.${fact.date.slice(5, 7)}, ${hmMin(fact.minute)}`;
   const head = fact.on
     ? `🟢 <b>Світло є з ${when} — ${esc(svitloSrc(fact.src))}</b>`
     : `🔴 <b>Світла немає з ${when} — ${esc(svitloSrc(fact.src))}</b>`;
+  if (emergency) return `${head}\n${EMERGENCY_FACT_LINE}`; // що обіцяє графік — зараз неважливо
   const g = daysHalves(lastDaysJson, k.date);
   if (!g) return head;
   const i = Math.floor(k.minute / 30);

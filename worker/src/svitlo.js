@@ -6,6 +6,7 @@
 import { addrText } from "./ui.js";
 import { esc, send } from "./telegram.js";
 import { setMeta, getMeta } from "./db.js";
+import { getEmergency } from "./emergency.js";
 import { kyivNow, hmMin, scheduleAt } from "./schedule.js";
 import { parseSvitlo, svitloText, svitloIntro } from "./svitlo-text.js";
 
@@ -169,18 +170,24 @@ async function onSvitloSource(env, src, budget) {
   if (prev && prev.on !== last.on) {
     const quiet = kyivNow().minute < 7 * 60;
     const opt = quiet ? { disable_notification: true } : {};
+    // графіки не діють — лише факт, без рядків «за графіком»
+    const emergency = await getEmergency(env);
+    const textFor = (days, trial) =>
+      emergency
+        ? svitloText(last, null, src, null, trial)
+        : svitloText(last, scheduleAt(days, last.date, last.minute), src, days, trial);
     let items;
     if (src.live) {
       items = (await svitloRecipients(env, src)).map((u) => ({
         c: u.chat_id,
-        t: svitloText(last, scheduleAt(u.last_days, last.date, last.minute), src, u.last_days),
+        t: textFor(u.last_days, false),
         k: { ...opt, reply_markup: SVITLO_MUTE_KB },
       }));
     } else {
       // пробний режим — лише адміну; графік — першого мешканця адреси (або адміна, якщо мешканців ще немає)
       const r = (await svitloRecipients(env, src))[0];
       const days = r?.last_days || admin?.last_days;
-      items = [{ c: env.ADMIN_CHAT_ID, t: svitloText(last, scheduleAt(days, last.date, last.minute), src, days, true), k: opt }];
+      items = [{ c: env.ADMIN_CHAT_ID, t: textFor(days, true), k: opt }];
     }
     await enqueue(env, items);
     const d = await drainQueue(env, budget);

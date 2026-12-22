@@ -8,6 +8,7 @@ import { askStreet, chooseStreet, takeHint, onStreetText, onHouseText, submitHou
 import { showNow, showStatus, setWarn, sendFeedback, onAdminReply } from "./user.js";
 import { addSource, onSvitloCmd, onSourceCallback } from "./svitlo-admin.js";
 import { onBeaconAdd, onBeaconCmd, setBeaconMode } from "./beacon.js";
+import { onEmergencyCmd, onEmergencyCallback } from "./emergency.js";
 import {
   broadcastHtml,
   onGroupFix,
@@ -155,7 +156,8 @@ export async function onMessage(env, msg, origin) {
       HELP +
         (isAdmin(env, chatId)
           ? "\n\n<b>Адмін:</b>\n• /broadcast текст — повідомлення всім активним\n" +
-            "• /broadcast_house [текст] — лише одному будинку (вибір кнопками)\n• /stats — статистика\n" +
+            "• /broadcast_house [текст] — лише одному будинку (вибір кнопками)\n" +
+            "• /emergency_on, /emergency_off — графіки не діють / знову діють\n• /stats — статистика\n" +
             "• /svitlo_list — джерела Світлобота; /svitlo_add посилання — додати; /svitlo_on, /svitlo_off, /svitlo_remove\n" +
             "• /group_fix — закріпити групу для будинку вручну (якщо сайт ДТЕК вказує не ту)\n" +
             "• відповісти на відгук — Reply на повідомлення з відгуком"
@@ -163,6 +165,9 @@ export async function onMessage(env, msg, origin) {
     );
   }
   if ((cmd === "/broadcast" || cmd === "/broadcast_house") && isAdmin(env, chatId)) return onBroadcast(env, chatId, text);
+  if ((cmd === "/emergency_on" || cmd === "/emergency_off") && isAdmin(env, chatId)) {
+    return onEmergencyCmd(env, chatId, cmd === "/emergency_on");
+  }
   if (cmd === "/stats" && isAdmin(env, chatId)) return onStats(env, chatId);
   if (["/svitlo", "/svitlo_on", "/svitlo_off", "/svitlo_list", "/svitlo_add", "/svitlo_remove"].includes(cmd)) {
     return onSvitloCmd(env, chatId, user, cmd, text);
@@ -208,6 +213,10 @@ export async function onCallback(env, cb) {
   if ((data === "gfa" || data.startsWith("gfx:")) && isAdmin(env, chatId)) {
     await clearButtons();
     return onGroupFixCallback(env, chatId, data);
+  }
+  if (/^em:(no|(on|off):(all|quiet))$/.test(data) && isAdmin(env, chatId)) {
+    await clearButtons();
+    return onEmergencyCallback(env, chatId, data);
   }
   if (/^sv(k|on|off|rm):/.test(data) && isAdmin(env, chatId)) {
     await clearButtons();

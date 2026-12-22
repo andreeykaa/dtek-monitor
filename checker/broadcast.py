@@ -1,9 +1,11 @@
 """Розсилки адміна (/broadcast, /broadcast_house): текст готує воркер, надсилає перевірка."""
 
 import json
+from datetime import datetime
 
-from config import log
+from config import KYIV, log
 from d1 import ensure_writable
+from emergency import broadcast_text
 from telegram import main_keyboard, tg_send, send_all
 
 
@@ -14,9 +16,10 @@ def broadcast_targets(broadcast, users):
             and (not to or (u["street"] == to["street"] and u["house"] == to["house"]))]
 
 
-def broadcast_done(db, broadcast, ids, results):
+def broadcast_done(db, broadcast, raw, ids, results):
     """Розсилку надіслано: прибрати її з черги й відзвітувати адміну."""
-    db.q("DELETE FROM meta WHERE key = 'broadcast'")
+    # лише саме цю розсилку: поки надсилали, адмін міг поставити в чергу нову
+    db.q("DELETE FROM meta WHERE key = 'broadcast' AND value = ?", raw)
     ok_n = sum(results.get(c) == "ok" for c in ids)
     fail_n = len(ids) - ok_n
     tg_send(broadcast["admin"], f"✅ Розсилку надіслано: {ok_n} з {len(ids)}"
@@ -32,8 +35,10 @@ def broadcast_only(db, users) -> None:
     broadcast = json.loads(rows[0]["value"])
     active = broadcast_targets(broadcast, users)
     ensure_writable(db)
-    results = send_all({u["chat_id"]: [(broadcast["html"], main_keyboard(u["warn"] == 1))] for u in active})
+    now = datetime.now(KYIV)
+    results = send_all({u["chat_id"]: [(broadcast_text(broadcast, u["last_days"], now), main_keyboard(u["warn"] == 1))]
+                        for u in active})
     for cid, st in results.items():
         if st == "blocked":
             db.q("UPDATE users SET state = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE chat_id = ?", cid)
-    broadcast_done(db, broadcast, [u["chat_id"] for u in active], results)
+    broadcast_done(db, broadcast, rows[0]["value"], [u["chat_id"] for u in active], results)

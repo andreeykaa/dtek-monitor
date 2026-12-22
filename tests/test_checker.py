@@ -18,9 +18,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
-import address, banner, broadcast, check, config, d1, dtek_site, group_fix, pin, schedule, svitlo, telegram, warn  # noqa: E401,E402
+import address, banner, broadcast, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn  # noqa: E401,E402
 
-MODULES = (address, banner, broadcast, check, config, d1, dtek_site, group_fix, pin, schedule, svitlo, telegram, warn)
+MODULES = (address, banner, broadcast, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn)
 
 
 def patch(name, value):
@@ -791,6 +791,63 @@ class BannerTest(unittest.TestCase):
         self.assertIn("🚨 Графіки відключень не діють", t[0][1])
         end = banner.banner_messages("emergency", "normal", NORMAL, None, None)
         self.assertEqual(plain(end[0][1]), "✅ Графіки знову діють")
+
+
+class EmergencyTest(unittest.TestCase):
+    setUp, tearDown = CheckerTest.setUp, CheckerTest.tearDown
+    add, run_at, texts = CheckerTest.add, CheckerTest.run_at, CheckerTest.texts
+
+    def meta(self, key, value):
+        self.con.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                         (key, json.dumps(value)))
+        self.con.commit()
+
+    def off(self):
+        self.con.execute("DELETE FROM meta WHERE key = 'emergency'")
+        self.con.commit()
+
+    def pinned(self, cid):
+        return plain(json.loads(self.con.execute("SELECT value FROM meta WHERE key = ?", (f"pin:{cid}",)).fetchone()[0])["body"])
+
+    def test_warnings_silent_and_pin_marked(self):
+        self.add(1, warn=1)
+        self.meta("emergency", {"at": "2026-11-17T10:00:00Z"})
+        self.run_at(12, 35)                                  # о 13:00 за графіком вимкнення
+        self.assertEqual(self.texts(1), [])
+        self.assertTrue(self.pinned(1).startswith("🚨 Графіки тимчасово не діють\n\n📌 Сьогодні"))
+        self.off()
+        self.run_at(12, 45)                                  # режим вимкнено — усе повертається
+        self.assertEqual(len(self.texts(1)), 1)
+        self.assertIn("13:00 — вимкнення світла за графіком", self.texts(1)[0])
+        self.assertTrue(self.pinned(1).startswith("📌 Сьогодні"))
+
+    def test_schedule_changes_still_sent(self):
+        self.add(1, days=["yes"] * 24)
+        self.meta("emergency", {"at": "2026-11-17T10:00:00Z"})
+        self.run_at(9, 0)
+        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+
+    def test_end_message_has_own_status(self):
+        self.add(42)
+        self.add(1)
+        self.con.execute("INSERT INTO users (chat_id, state, street, house) VALUES (2, 'active', 'вул. Хрещатик', '9')")
+        self.meta("broadcast", {"html": "✅ <b>Графіки знову діють</b>", "admin": 42, "status": True, "emergency": True})
+        self.run_at(9, 0)
+        self.assertEqual(self.texts(1), ["✅ Графіки знову діють\n\nЗараз за графіком: 🟢 світло є до 13:00."])
+        self.assertEqual(self.texts(2)[-1], "✅ Графіки знову діють")   # без групи — без стану
+
+    def test_new_broadcast_queued_while_sending_is_kept(self):
+        self.add(42)
+        self.meta("broadcast", {"html": "перша", "admin": 42})
+        fake, new = telegram.tg_send, {"html": "друга", "admin": 42}
+
+        def send_and_queue(cid, text, keyboard=None, silent=False):
+            if text == "перша":
+                self.meta("broadcast", new)
+            return fake(cid, text, keyboard, silent)
+        patch("tg_send", send_and_queue)
+        self.run_at(9, 0)
+        self.assertEqual(json.loads(self.con.execute("SELECT value FROM meta WHERE key = 'broadcast'").fetchone()[0]), new)
 
 
 class PauseTest(unittest.TestCase):

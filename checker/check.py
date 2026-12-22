@@ -28,6 +28,7 @@ from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
 from svitlo import worker_report, SVITLO_MUTE_KB, svitlo_target, svitlo_fact
+from emergency import emergency_and_broadcast, broadcast_text
 from group_fix import group_fixes, group_fix_after
 from pin import pin_eligible, pin_all
 
@@ -164,6 +165,10 @@ def main() -> int:
     else:
         log("⚠️ Список вулиць на сторінці не знайдено")
 
+    emergency, bc_raw = emergency_and_broadcast(db)
+    if emergency:
+        log("Аварійний режим: графіки не діють — попередження вимкнено")
+
     outbox, updates = {}, {}
     pin_jobs = {}
     fix_site = {}  # адреса з ручною групою -> група, яку зараз вказує сайт
@@ -250,8 +255,8 @@ def main() -> int:
         if keep != old_days or text != u["last_text"] or grp != u["grp"]:
             upd(u, grp=grp, last_days=json.dumps(keep), last_text=text)
 
-        # ---------- попередження за 30 хв до перемикання (якщо ввімкнено)
-        if u["warn"] == 1:
+        # ---------- попередження за 30 хв до перемикання (якщо ввімкнено й графіки діють)
+        if u["warn"] == 1 and not emergency:
             fact_on = (sv_fact["by_addr"].get((street, house))
                        if sv_fact and cid not in sv_fact["muted"] else None)
             msgs, last, skipped = warnings_for(days, now, u["warned"] or "", fact_on, changed=bool(blocks))
@@ -263,18 +268,19 @@ def main() -> int:
                 upd(u, warned=last)
 
     # ---------- повідомлення адміна всім активним (/broadcast)
-    bc_rows = db.q("SELECT value FROM meta WHERE key = 'broadcast'")
-    broadcast = json.loads(bc_rows[0]["value"]) if bc_rows else None
+    broadcast = json.loads(bc_raw) if bc_raw else None
     bc_ids = [u["chat_id"] for u in broadcast_targets(broadcast, users)] if broadcast else []
+    by_id = {u["chat_id"]: u for u in users}
     for cid in bc_ids:
-        outbox.setdefault(cid, []).append((broadcast["html"], kbs[cid]))
+        days_json = (updates.get(cid) or by_id[cid])["last_days"]
+        outbox.setdefault(cid, []).append((broadcast_text(broadcast, days_json, now), kbs[cid]))
 
     # ---------- розсилка (паралельно) і одне пакетне оновлення бази
     if outbox or pin_jobs:
         ensure_writable(db)
     results = send_all(outbox)
     if broadcast:
-        broadcast_done(db, broadcast, bc_ids, results)
+        broadcast_done(db, broadcast, bc_raw, bc_ids, results)
     for cid, st in results.items():
         if st == "error" and cid in updates:
             # не доставили — не запам'ятовуємо зміни, щоб наступна перевірка надіслала ще раз
@@ -291,7 +297,7 @@ def main() -> int:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
     try:
         jobs = {c: j for c, j in pin_jobs.items() if results.get(c) in (None, "ok")}
-        pinned_n = pin_all(db, jobs, update)
+        pinned_n = pin_all(db, jobs, update, emergency)
         if pinned_n:
             log(f"Закріплений графік оновлено: {pinned_n}")
     except Exception as e:  # закріплене повідомлення ніколи не має ламати основну перевірку

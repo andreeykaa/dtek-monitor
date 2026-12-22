@@ -382,6 +382,77 @@ describe("попередження про світло", () => {
 
 // ------------------------------------------------------------ адмін
 
+describe("аварійний режим: /emergency_on, /emergency_off", () => {
+  const meta = (k) => JSON.parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value ?? "null");
+  const setM = (k, v) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
+  const buttons = () => last().reply_markup.inline_keyboard.map((r) => r[0].callback_data);
+
+  test("не адмін нічого не змінить", async () => {
+    addActive(1);
+    await msg(1, "/emergency_on");
+    assert.doesNotMatch(last().text, /не діють/);
+    await tap(1, "em:on:all");
+    assert.equal(meta("emergency"), null);
+    assert.equal(meta("broadcast"), null);
+  });
+  test("увімкнути й надіслати всім: перегляд, стан, розсилка", async () => {
+    await msg(ADMIN, "/emergency_on");
+    assert.match(plain(last()), /🚨 Графіки відключень тимчасово не діють/);
+    assert.deepEqual(buttons(), ["em:on:all", "em:on:quiet", "em:no"]);
+    assert.equal(meta("emergency"), null); // до натискання нічого не вмикається
+    await tap(ADMIN, "em:on:all");
+    assert.ok(meta("emergency").at);
+    assert.match(meta("broadcast").html, /Попередження за 30 хв поки не надсилаю/);
+    assert.equal(meta("broadcast").status, false);
+    assert.deepEqual(dispatched, ["emergency"]);
+  });
+  test("без розсилки; «Коли світло?» і графік мають позначку, після вимкнення — ні", async () => {
+    addActive(1);
+    await msg(ADMIN, "/emergency_on");
+    await tap(ADMIN, "em:on:quiet");
+    assert.equal(meta("broadcast"), null);
+    await msg(1, "/light");
+    assert.equal(plain(last()), "🚨 Графіки зараз не діють\nКоли дадуть світло, невідомо. Напишу, щойно графіки повернуться.");
+    await msg(1, "/status");
+    assert.equal(plain(last()), "🚨 Графіки тимчасово не діють\n\nГРАФІК");
+    await msg(ADMIN, "/emergency_off");
+    await tap(ADMIN, "em:off:all");
+    assert.equal(meta("emergency"), null);
+    assert.equal(meta("broadcast").status, true);
+    await msg(1, "/status");
+    assert.equal(last().text, "ГРАФІК");
+    await msg(1, "/light");
+    assert.doesNotMatch(last().text, /не діють/);
+  });
+  test("повторне ввімкнення зберігає час початку; вимкнення без режиму — нічого", async () => {
+    await msg(ADMIN, "/emergency_off");
+    assert.match(last().text, /і так вимкнено/);
+    setM("emergency", { at: "2026-12-22T21:00:00.000Z" });
+    await msg(ADMIN, "/emergency_on");
+    assert.match(last().text, /уже ввімкнено \(з 23:00\)/);
+    assert.deepEqual(buttons(), ["em:on:all", "em:no"]);
+    await tap(ADMIN, "em:on:all");
+    assert.equal(meta("emergency").at, "2026-12-22T21:00:00.000Z");
+  });
+  test("чужу розсилку в черзі не затирає, власну застарілу прибирає", async () => {
+    setM("broadcast", { html: "інша" });
+    await tap(ADMIN, "em:on:all");
+    assert.match(last().text, /Попередня розсилка ще не пішла/);
+    assert.equal(meta("emergency"), null);
+    await tap(ADMIN, "em:on:quiet");
+    assert.equal(meta("broadcast").html, "інша");
+    setM("broadcast", { html: "🚨", emergency: true });
+    await tap(ADMIN, "em:off:quiet");
+    assert.equal(meta("broadcast"), null);
+  });
+  test("дані Світлобота — без обіцянок графіка", () => {
+    const days = JSON.stringify({ "2026-12-10": Array(24).fill("yes") });
+    const fact = { src: SRC, on: false, date: "2026-12-10", minute: 14 * 60 };
+    const t = plain({ text: factText(fact, days, new Date("2026-12-10T13:00:00Z"), true) });
+    assert.match(t, /^🔴 Світла немає з 14:00 — .*\n🚨 Графіки зараз не діють$/);
+  });
+});
+
 describe("адмін: /broadcast і /stats", () => {
   test("звичайний користувач не має доступу", async () => {
     addActive(1);
@@ -701,6 +772,23 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(plain(sent[0]), /Пробний режим \(просп\. Зразківський, 7\) — так побачать мешканці:\n\n🔴 Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)/);
     await svitlo();
     assert.equal(sent.length, 1); // без повторів
+  });
+
+  test("в аварійному режимі повідомлення без рядків «за графіком»", async () => {
+    const days = JSON.stringify({ "2026-12-07": Array(24).fill("yes") });
+    db.prepare("INSERT OR REPLACE INTO users (chat_id, state, street, house, last_days) VALUES (1, 'active', 'просп. Зразківський', '7', ?)").run(days);
+    page = ON;
+    await svitlo();
+    const off = post(256, "2026-12-07T14:38:00+00:00", "🔴 16:34 Світло зникло", "🕓 Воно було 20год");
+    const on = post(257, "2026-12-07T15:38:00+00:00", "🟢 17:34 Світло з&#39;явилося", "🕓 Його не було 1год");
+    page = ON + off;
+    await svitlo();
+    assert.match(last().text, /за графіком/i); // звичайний режим
+    db.prepare("INSERT INTO meta (key, value) VALUES ('emergency', '{\"at\":\"2026-12-07T14:50:00Z\"}')").run();
+    page = ON + off + on;
+    await svitlo();
+    assert.match(last().text, /з'явилося о 17:34/);
+    assert.doesNotMatch(last().text, /за графіком/i);
   });
 
   test("тексти з графіком", () => {
