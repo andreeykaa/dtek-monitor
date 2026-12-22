@@ -222,6 +222,23 @@ describe("команди користувача", () => {
     await tap(1, "del:yes");
     assert.equal(user(1), undefined);
   });
+  test("/delete стирає все про користувача і не чіпає інших", async () => {
+    addActive(1);
+    addActive(11);
+    const put = (k, v = "1") => db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(k, v);
+    const keys = ["pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fblast"];
+    for (const k of keys) for (const id of [1, 11]) put(`${k}:${id}`);
+    put("fbmsg:101", "1");
+    put("fbmsg:102", "11");
+    put("street:вул. Хрещатик");
+    await tap(1, "del:yes");
+    assert.equal(user(1), undefined);
+    assert.ok(user(11));
+    assert.deepEqual(
+      db.prepare("SELECT key FROM meta ORDER BY key").all().map((r) => r.key),
+      [...keys.map((k) => `${k}:11`), "fbmsg:102", "street:вул. Хрещатик"].sort()
+    );
+  });
   test("📅 Графік показує збережений графік", async () => {
     addActive(1);
     await msg(1, "📅 Графік");

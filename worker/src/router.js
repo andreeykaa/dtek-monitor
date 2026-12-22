@@ -2,7 +2,7 @@
 
 import { BTN_SCHEDULE, BTN_ADDRESS, BTN_WARN_ON, BTN_WARN_OFF, BTN_NOW, kbFor, WELCOME, HELP, addrText } from "./ui.js";
 import { esc, tg, send, isAdmin } from "./telegram.js";
-import { getUser, setUser, setMeta, getMeta } from "./db.js";
+import { getUser, setUser, setMeta, getMeta, deleteUser } from "./db.js";
 import { triggerCheck } from "./github.js";
 import { askStreet, chooseStreet, takeHint, onStreetText, onHouseText, submitHouse } from "./address.js";
 import { showNow, showStatus, setWarn, sendFeedback, onAdminReply } from "./user.js";
@@ -262,7 +262,7 @@ export async function onCallback(env, cb) {
   }
 
   if (data === "del:yes") {
-    await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(chatId).run();
+    await deleteUser(env, chatId);
     await clearButtons();
     return send(env, chatId, "🗑 Ваші дані видалено.\nЯкщо захочете повернутися — /start.", {
       reply_markup: { remove_keyboard: true },

@@ -25,3 +25,17 @@ export async function setMeta(env, key, value) {
 export async function getMeta(env, key) {
   return (await env.DB.prepare("SELECT value FROM meta WHERE key = ?").bind(key).first())?.value ?? null;
 }
+
+// Усе, що прив'язано до користувача в meta (<ключ>:<chat_id>). Новий такий ключ — додати сюди, щоб /delete його стирав.
+const USER_META = [
+  "pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fbwait", "fblast", "pick", "adminwait", "svdraft",
+];
+
+export async function deleteUser(env, id) {
+  await env.DB.prepare(
+    `DELETE FROM meta WHERE key IN (${USER_META.map(() => "?").join(", ")}) OR (key LIKE 'fbmsg:%' AND value = ?)`
+  )
+    .bind(...USER_META.map((k) => `${k}:${id}`), String(id))
+    .run();
+  await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(id).run();
+}

@@ -522,6 +522,20 @@ class PinTest(CheckerTest):
         self.assertTrue(all(p["disable_notification"] for p in sends))
         self.assertTrue(all(p["disable_notification"] for p in self.calls("pinChatMessage")))
 
+    def test_deleted_during_check_not_stored(self):
+        self.add(1)
+
+        def api(method, payload):  # користувач натискає /delete, поки перевірка надсилає графік
+            self.con.execute("DELETE FROM users WHERE chat_id = 1")
+            return fake_tg_api(method, payload)
+
+        patch("tg_api", api)
+        try:
+            self.run_at(10, 0)
+        finally:
+            patch("tg_api", fake_tg_api)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key LIKE 'pin:%'").fetchone()[0], 0)
+
     def calls(self, method):
         return [p for m, p in TG_CALLS if m == method]
 

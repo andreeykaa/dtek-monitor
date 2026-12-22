@@ -77,8 +77,10 @@ def pin_all(db, jobs: dict, update):
         return 0
     with ThreadPoolExecutor(SEND_THREADS) as ex:
         res = dict(zip(todo, ex.map(lambda c: pin_one(c, todo[c][0], update, todo[c][1]), todo)))
-    done = [{"k": f"pin:{c}", "v": json.dumps(st, ensure_ascii=False)} for c, st in res.items() if st]
+    done = [{"k": f"pin:{c}", "v": json.dumps(st, ensure_ascii=False), "c": c} for c, st in res.items() if st]
     if done:
-        db.q("INSERT INTO meta (key, value) SELECT j.value->>'k', j.value->>'v' FROM json_each(?) j WHERE true "
+        # лише тим, хто ще є в базі: користувач міг натиснути /delete, поки йшла перевірка
+        db.q("INSERT INTO meta (key, value) SELECT j.value->>'k', j.value->>'v' FROM json_each(?) j "
+             "WHERE EXISTS (SELECT 1 FROM users WHERE chat_id = j.value->>'c') "
              "ON CONFLICT(key) DO UPDATE SET value = excluded.value", json.dumps(done, ensure_ascii=False))
     return len(done)
