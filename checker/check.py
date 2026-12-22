@@ -178,7 +178,7 @@ async ({streets}) => {
       .match(/DisconSchedule\.fact\s*=\s*(\{[\s\S]*?\})\s*(?:;|<\/script>)/);
     if (m) { try { fact = JSON.parse(m[1]); } catch (e) {} }
   }
-  // текст вікна «Шановні клієнти!» (для спостереження; вільний текст, лише записуємо)
+  // текст вікна «Шановні клієнти!» (екстрені / аварії — див. classify_banner)
   let banner = null;
   try {
     const t = [...document.querySelectorAll('.modal, [class*="modal"], [class*="popup"], [role="dialog"]')]
@@ -643,97 +643,6 @@ def warn_html(t, state, end_idx, total, k, mins, changed):
     return f"{title}\n" + " · ".join(parts)
 
 
-# ============================================================ тихе спостереження (етап 1)
-
-OBSERVE = False  # тихе спостереження за полями ДТЕК (етап 1) — вимкнено 10.12.2026; зібраний журнал outage_log лишається в базі
-OBS_FIELDS = ("type", "sub_type", "start_date", "end_date")
-
-
-HOUSE_WATCH = False  # спостереження за групами будинку адміна (вимкнено 08.12; функція лишається для повторного ввімкнення)
-
-
-def house_watch(db, users, houses_by_street, quiet):
-    """Лише для адміна: групи його будинку і позначка ДТЕК «складна схема» (поле cek) — повідомляє про зміни."""
-    adm = next((u for u in users if str(u["chat_id"]) == ADMIN_ID and u["state"] == "active"), None)
-    if not adm:
-        return
-    resp = houses_by_street.get(adm["street"])
-    houses = (resp or {}).get("data") or {}
-    key = find_house(houses, adm["house"]) if houses else None
-    if key is None:
-        return
-    h = houses[key]
-    cur = {"groups": [group_name(g) for g in (h.get("sub_type_reason") or [])], "cek": h.get("cek") or None}
-    row = db.q("SELECT value FROM meta WHERE key = 'house_watch'")
-    prev = json.loads(row[0]["value"]) if row else None
-    if prev == cur:
-        return
-    db.q("INSERT INTO meta (key, value) VALUES ('house_watch', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-         json.dumps(cur, ensure_ascii=False))
-    gr = lambda x: ", ".join(x["groups"]) or "немає"
-    ck = lambda x: f"є ({html.escape(str(x['cek']))})" if x["cek"] else "немає"
-    addr = f"📍 {html.escape(adm['street'])}, {html.escape(key)}"
-    if prev is None:
-        text = (f"🏠 <b>Стежу за даними ДТЕК про ваш будинок</b>\n{addr}\n\n"
-                f"Групи будинку: {gr(cur)}\nПозначка «складна схема»: {ck(cur)}")
-    else:
-        lines = []
-        if prev.get("groups") != cur["groups"]:
-            lines.append(f"Групи будинку: {gr(prev)} → <b>{gr(cur)}</b>")
-        if prev.get("cek") != cur["cek"]:
-            lines.append(f"Позначка «складна схема»: {ck(prev)} → <b>{ck(cur)}</b>")
-        text = f"🏠 <b>Дані ДТЕК про ваш будинок змінились</b>\n{addr}\n\n" + "\n".join(lines)
-    tg_send(ADMIN_ID, text, silent=quiet)
-    log("Будинок адміна: дані ДТЕК змінились — повідомлено")
-
-
-def observe(db, users, houses_by_street, banner, now):
-    """Записує в outage_log лише зміни стану для будинків активних користувачів і зміни банера."""
-    at = now.isoformat(timespec="seconds")
-    cur = {}
-    for u in users:
-        if u["state"] != "active":
-            continue
-        resp = houses_by_street.get(u["street"])
-        houses = (resp or {}).get("data") or {}
-        key = find_house(houses, u["house"]) if houses else None
-        if key is None:
-            continue
-        h = houses[key]
-        fields = {f: (h.get(f) or "") for f in OBS_FIELDS}
-        cur[(u["street"], key)] = (fields, (resp or {}).get("updateTimestamp") or "")
-
-    old = {(r["street"], r["house"]): r["sig"] for r in db.q("SELECT street, house, sig FROM outage_state")}
-    changes = []
-    for (street, house), (fields, upd) in cur.items():
-        sig = "|".join(fields[f] for f in OBS_FIELDS)
-        if old.get((street, house)) != sig:
-            changes.append({"street": street, "house": house, "sig": sig, "upd": upd, **fields})
-
-    prev_banner = db.q("SELECT value FROM meta WHERE key = 'obs_banner'")
-    banner_changed = bool(banner) and (not prev_banner or prev_banner[0]["value"] != banner)
-
-    if changes:
-        payload = json.dumps(changes, ensure_ascii=False)
-        db.q("INSERT INTO outage_log (at, street, house, type, sub_type, start_date, end_date, dtek_upd) "
-             "SELECT ?, j.value->>'street', j.value->>'house', j.value->>'type', j.value->>'sub_type', "
-             "j.value->>'start_date', j.value->>'end_date', j.value->>'upd' FROM json_each(?) AS j", at, payload)
-        db.q("INSERT INTO outage_state (street, house, sig, since) "
-             "SELECT j.value->>'street', j.value->>'house', j.value->>'sig', ? FROM json_each(?) AS j WHERE true "
-             "ON CONFLICT(street, house) DO UPDATE SET sig = excluded.sig, since = excluded.since", at, payload)
-    if banner_changed:
-        db.q("INSERT INTO outage_log (at, street, house, sub_type) VALUES (?, '*', '', ?)", at, banner)
-        db.q("INSERT INTO meta (key, value) VALUES ('obs_banner', ?) "
-             "ON CONFLICT(key) DO UPDATE SET value = excluded.value", banner)
-
-    active = sum(1 for f, _ in cur.values() if f["type"] or f["sub_type"])
-    # у публічний журнал — лише лічильники, без адрес
-    log(f"Спостереження: будинків {len(cur)}, з відключенням зараз: {active}, змін: {len(changes)}"
-        + (", банер змінився" if banner_changed else ""))
-
-
-# ============================================================ основне
-
 # ============================================================ банер ДТЕК (екстрені / аварії по місту)
 
 BANNER_TRIAL = True  # пробний режим: повідомлення бачить лише адмін, користувачам нічого не надсилається
@@ -870,6 +779,16 @@ def broadcast_targets(broadcast, users):
             and (not to or (u["street"] == to["street"] and u["house"] == to["house"]))]
 
 
+def broadcast_done(db, broadcast, ids, results):
+    """Розсилку надіслано: прибрати її з черги й відзвітувати адміну."""
+    db.q("DELETE FROM meta WHERE key = 'broadcast'")
+    ok_n = sum(results.get(c) == "ok" for c in ids)
+    fail_n = len(ids) - ok_n
+    tg_send(broadcast["admin"], f"✅ Розсилку надіслано: {ok_n} з {len(ids)}"
+            + (f" (не доставлено: {fail_n})" if fail_n else ""))
+    log(f"Розсилка адміна: {ok_n}/{len(ids)}")
+
+
 def broadcast_only(db, users) -> None:
     """Режим паузи: лише повідомлення адміна всім активним, без звернення до сайту ДТЕК."""
     rows = db.q("SELECT value FROM meta WHERE key = 'broadcast'")
@@ -878,15 +797,10 @@ def broadcast_only(db, users) -> None:
     broadcast = json.loads(rows[0]["value"])
     active = broadcast_targets(broadcast, users)
     results = send_all({u["chat_id"]: [(broadcast["html"], main_keyboard(u["warn"] == 1))] for u in active})
-    db.q("DELETE FROM meta WHERE key = 'broadcast'")
     for cid, st in results.items():
         if st == "blocked":
             db.q("UPDATE users SET state = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE chat_id = ?", cid)
-    ok_n = sum(st == "ok" for st in results.values())
-    fail_n = len(active) - ok_n
-    tg_send(broadcast["admin"], f"✅ Розсилку надіслано: {ok_n} з {len(active)}"
-            + (f" (не доставлено: {fail_n})" if fail_n else ""))
-    log(f"Розсилка адміна: {ok_n}/{len(active)}")
+    broadcast_done(db, broadcast, [u["chat_id"] for u in active], results)
 
 
 def worker_report(db, now):
@@ -1126,8 +1040,6 @@ def main() -> int:
         key=lambda s: checked.get(s, ""),
     )
     query = need | set(stale[:REFRESH_PER_RUN])
-    if OBSERVE:  # спостереження: щоразу питаємо всі вулиці активних користувачів
-        query |= {u["street"] for u in users if u["state"] == "active"}
     log(f"Користувачів: {len(users)} (нових адрес: {len(pending)}), запитів вулиць до ДТЕК: {len(query)}")
 
     site = fetch_site(query)
@@ -1295,12 +1207,7 @@ def main() -> int:
     # ---------- розсилка (паралельно) і одне пакетне оновлення бази
     results = send_all(outbox)
     if broadcast:
-        db.q("DELETE FROM meta WHERE key = 'broadcast'")
-        ok_n = sum(results.get(c) == "ok" for c in bc_ids)
-        fail_n = len(bc_ids) - ok_n
-        tg_send(broadcast["admin"], f"✅ Розсилку надіслано: {ok_n} з {len(bc_ids)}"
-                + (f" (не доставлено: {fail_n})" if fail_n else ""))
-        log(f"Розсилка адміна: {ok_n}/{len(bc_ids)}")
+        broadcast_done(db, broadcast, bc_ids, results)
     for cid, st in results.items():
         if st == "error" and cid in updates:
             # не доставили — не запам'ятовуємо зміни, щоб наступна перевірка надіслала ще раз
@@ -1327,14 +1234,6 @@ def main() -> int:
         db.q("INSERT INTO meta (key, value) SELECT 'svitlo_intro:' || j.value, '1' FROM json_each(?) j "
              "WHERE true ON CONFLICT(key) DO UPDATE SET value = '1'", json.dumps(delivered))
         log(f"Світлобот: знайомство новим мешканцям — {len(delivered)}")
-
-    if OBSERVE:
-        try:
-            observe(db, users, houses_by_street, site.get("banner"), now)
-            if HOUSE_WATCH:
-                house_watch(db, users, houses_by_street, quiet)
-        except Exception as e:  # спостереження ніколи не має ламати основну перевірку
-            log(f"Спостереження: помилка {type(e).__name__}: {e}")
 
     try:
         worker_report(db, now)

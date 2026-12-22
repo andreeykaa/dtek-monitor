@@ -3,9 +3,9 @@ main = "src/index.js"
 compatibility_date = "2025-06-01"
 workers_dev = true
 
-# Як часто перевіряти графік (Cloudflare запускає перевірку на GitHub)
+# */10 — запуск перевірки графіка на GitHub
 [triggers]
-crons = ["*/10 * * * *", "*/2 * * * *"]   # */2 — канал Світлобота (пробний режим)
+crons = ["*/10 * * * *", "*/2 * * * *"]   # */2 — Світлобот і маячок
 
 [[d1_databases]]
 binding = "DB"

@@ -102,6 +102,13 @@ const addActive = (id, extra = {}) => {
     .run(id, u.state, u.street, u.house, u.grp, u.last_text, u.warn);
 };
 
+// джерело Світлобота, як його зберігає воркер (meta svitlo_sources)
+const SRC = {
+  id: "svitlobot_Zrazkivska4", channel: "svitlobot_Zrazkivska4", label: "вул. Зразківська, 4", kind: "near", checked: true,
+  targets: [{ street: "просп. Зразківський", house: "7" }], live: false,
+};
+const addSource = () => db.prepare("INSERT INTO meta (key, value) VALUES ('svitlo_sources', ?)").run(JSON.stringify([SRC]));
+
 // ------------------------------------------------------------ чисті функції
 
 describe("пошук вулиць і розбір адреси", () => {
@@ -538,6 +545,7 @@ describe("Світлобот (пробний режим)", () => {
     await Promise.all(waits);
   };
   beforeEach(() => {
+    addSource();
     const tg = globalThis.fetch;
     globalThis.fetch = async (url, init) =>
       url.startsWith("https://t.me/s/") ? new Response(page, { status: page ? 200 : 500 }) : tg(url, init);
@@ -575,18 +583,17 @@ describe("Світлобот (пробний режим)", () => {
     const days = JSON.stringify({ "2026-12-06": Array.from({ length: 24 }, (_, i) => (i >= 17 && i < 20 ? "no" : i === 16 ? "second" : i === 20 ? "first" : "yes")) });
     const [off, on] = parseSvitlo(OFF + ON);
     const s = scheduleAt(days, off.date, off.minute);
-    assert.match(svitloText(off, s), /🔴 <b>Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n📅 За графіком світла не буде до 20:30 \(відключення 16:30–20:30\)/);
-    assert.match(svitloText(on, null, s, false, days), /🟢 <b>Світло з'явилося о 20:41 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n⏱ Світла не було 4 год 6 хв\n📅 Сьогодні відключень за графіком більше немає/);
+    assert.match(svitloText(off, s, SRC), /🔴 <b>Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n📅 За графіком світла не буде до 20:30 \(відключення 16:30–20:30\)/);
+    assert.match(svitloText(on, null, SRC, days), /🟢 <b>Світло з'явилося о 20:41 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n⏱ Світла не було 4 год 6 хв\n📅 Сьогодні відключень за графіком більше немає/);
     const morning = { ...off, minute: 9 * 60 + 6 };
-    assert.match(svitloText(morning, scheduleAt(days, off.date, morning.minute)), /📅 За графіком світло мало бути до 16:30 — це відключення поза графіком/);
+    assert.match(svitloText(morning, scheduleAt(days, off.date, morning.minute), SRC), /📅 За графіком світло мало бути до 16:30 — це відключення поза графіком/);
   });
 
   test("«з'явилося» бере графік за поточною групою, а не тією, що була при зникненні", async () => {
     page = OFF;
     await svitlo(); // перший запуск — запам'ятали «зникло о 16:34»
     db.prepare("UPDATE meta SET value = ? WHERE key = 'svitlo:svitlobot_Zrazkivska4'").run(
-      JSON.stringify({ id: 254, on: false, off: { date: "2026-12-06", minute: 16 * 60 + 34 },
-        offSched: { kind: "-", from: 33, to: 41 } }) // стара група: до 20:30
+      JSON.stringify({ id: 254, on: false, off: { date: "2026-12-06", minute: 16 * 60 + 34 }, ev: { date: "2026-12-06", minute: 16 * 60 + 34 } })
     );
     // нова група: відключення 16:00–21:00
     const hours = Array.from({ length: 24 }, (_, i) => (i >= 16 && i < 21 ? "no" : "yes"));
@@ -693,30 +700,21 @@ describe("Світлобот (пробний режим)", () => {
     assert.doesNotMatch(plain(last()), /Світлобот/);
   });
 
-  test("запис старого формату без часу події доповнюється", async () => {
-    page = OFF + ON;
-    db.prepare("INSERT INTO meta (key, value) VALUES ('svitlo', ?)").run(JSON.stringify({ id: 255, on: true }));
-    await svitlo();
-    const sv = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'svitlo:svitlobot_Zrazkivska4'").get().value);
-    assert.deepEqual(sv.ev, { date: "2026-12-06", minute: 20 * 60 + 41 });
-    assert.equal(sent.length, 0);
-  });
-
   test("світло дали посеред відключення за графіком — повідомлення і «Коли світло?»", () => {
     const h = Array.from({ length: 24 }, (_, i) => (i >= 13 && i < 19 ? "no" : i === 19 ? "first" : "yes"));
     const days = JSON.stringify({ "2026-12-10": h }); // відключення 13:00–19:30
     const on = { on: true, date: "2026-12-10", minute: 14 * 60 + 39, dur: 92 };
     assert.match(
-      plain({ text: svitloText(on, null, null, false, days) }),
+      plain({ text: svitloText(on, null, SRC, days) }),
       /⏱ Світла не було 1 год 32 хв\n📅 За графіком відключення до 19:30 — світло дали раніше, можуть знову вимкнути$/
     );
     const at = (hh, mm) => new Date(Date.UTC(2026, 11, 10, hh - 2, mm));
     assert.match(
-      plain({ text: factText({ on: true, date: "2026-12-10", minute: 14 * 60 + 39 }, days, at(14, 45)) }),
+      plain({ text: factText({ src: SRC, on: true, date: "2026-12-10", minute: 14 * 60 + 39 }, days, at(14, 45)) }),
       /📅 За графіком відключення до 19:30 — світло дали раніше, можуть знову вимкнути/
     );
     assert.match(
-      plain({ text: factText({ on: true, date: "2026-12-10", minute: 8 * 60 + 12 }, days, at(13, 20)) }),
+      plain({ text: factText({ src: SRC, on: true, date: "2026-12-10", minute: 8 * 60 + 12 }, days, at(13, 20)) }),
       /📅 За графіком відключення з 13:00 до 19:30, але світло поки не вимикали — можуть вимкнути будь-якої миті/
     );
     // відключення почалось учора о 22:30 і триває до 14:00 сьогодні
@@ -725,12 +723,12 @@ describe("Світлобот (пробний режим)", () => {
     const d2 = JSON.stringify({ "2026-12-10": yh, "2026-12-11": th });
     const at2 = new Date(Date.UTC(2026, 11, 11, 10, 5)); // 12:05 Київ
     assert.match(
-      plain({ text: factText({ on: true, date: "2026-12-10", minute: 18 * 60 + 43 }, d2, at2) }),
+      plain({ text: factText({ src: SRC, on: true, date: "2026-12-10", minute: 18 * 60 + 43 }, d2, at2) }),
       /🟢 Світло є з 10\.12, 18:43 — .*\n📅 За графіком відключення з 22:30 учора до 14:00 сьогодні, але світло поки не вимикали — можуть вимкнути будь-якої миті$/
     );
     // світло дали вчора о 23:10, посеред відключення — «дали раніше»
     assert.match(
-      plain({ text: factText({ on: true, date: "2026-12-10", minute: 23 * 60 + 10 }, d2, at2) }),
+      plain({ text: factText({ src: SRC, on: true, date: "2026-12-10", minute: 23 * 60 + 10 }, d2, at2) }),
       /📅 За графіком відключення до 14:00 — світло дали раніше, можуть знову вимкнути$/
     );
   });
@@ -739,14 +737,14 @@ describe("Світлобот (пробний режим)", () => {
     const h = Array.from({ length: 24 }, (_, i) => (i >= 16 && i < 20 ? "no" : i === 23 ? "no" : "yes"));
     const days = JSON.stringify({ "2026-12-20": h }); // відключення 16:00–20:00 і 23:00–24:00
     const on = (hh, mm) => ({ on: true, date: "2026-12-20", minute: hh * 60 + mm, dur: 266 });
-    assert.match(plain({ text: svitloText(on(19, 58), null, null, false, days) }), /📅 Наступне відключення за графіком: 23:00–24:00$/);
-    assert.match(plain({ text: svitloText(on(19, 50), null, null, false, days) }), /📅 Наступне відключення за графіком: 23:00–24:00$/);
-    assert.match(plain({ text: svitloText(on(19, 45), null, null, false, days) }), /світло дали раніше, можуть знову вимкнути$/);
+    assert.match(plain({ text: svitloText(on(19, 58), null, SRC, days) }), /📅 Наступне відключення за графіком: 23:00–24:00$/);
+    assert.match(plain({ text: svitloText(on(19, 50), null, SRC, days) }), /📅 Наступне відключення за графіком: 23:00–24:00$/);
+    assert.match(plain({ text: svitloText(on(19, 45), null, SRC, days) }), /світло дали раніше, можуть знову вимкнути$/);
     const at = new Date(Date.UTC(2026, 11, 20, 17, 59)); // 19:59 Київ
-    assert.match(plain({ text: factText(on(19, 58), days, at) }), /📅 За графіком вимкнуть о 23:00 — через 3 год 1 хв$/);
+    assert.match(plain({ text: factText({ ...on(19, 58), src: SRC }, days, at) }), /📅 За графіком вимкнуть о 23:00 — через 3 год 1 хв$/);
     // вимкнули за ≤10 хв до початку — за графіком, а не «поза графіком»
     const off = { on: false, date: "2026-12-20", minute: 15 * 60 + 52 };
-    assert.match(plain({ text: svitloText(off, scheduleAt(days, off.date, off.minute), null, false, days) }), /За графіком світла не буде до 20:00/);
+    assert.match(plain({ text: svitloText(off, scheduleAt(days, off.date, off.minute), SRC, days) }), /За графіком світла не буде до 20:00/);
   });
 
   test("тривалість з днями", () => {
@@ -817,7 +815,7 @@ describe("Світлобот (пробний режим)", () => {
     const waits = [];
     await worker.scheduled({ cron: "*/10 * * * *" }, env(), { waitUntil: (p) => waits.push(p) });
     await Promise.all(waits);
-    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 'svitlo%'").get().n, 0);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 'svitlo%' AND key <> 'svitlo_sources'").get().n, 0);
   });
 });
 
@@ -1096,6 +1094,7 @@ describe("маячок у будинку: пробний режим", () => {
     globalThis.fetch = telegram;
   };
   const setup = (offMin, mode = "home") => {
+    addSource();
     db.prepare("INSERT INTO users (chat_id, state, street, house) VALUES (7, 'active', ?, ?)").run(TARGET.street, TARGET.house);
     put("beacon_cfg", { target: TARGET, mode });
     put("beacon_house", { on: true, since: Date.now() - 900 * 60000, local: null, ask: null, silent: null });

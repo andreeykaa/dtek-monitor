@@ -390,57 +390,8 @@ class CheckerTest(unittest.TestCase):
         check.D1.q = counting
         self.tomorrow = ["yes"] * 24
         self.run_at(12, 30)
-        self.assertLessEqual(len(calls), 15)  # +спостереження (стан, журнал, банер)
+        self.assertLessEqual(len(calls), 15)
         self.assertEqual(len(self.sent), 300 + 150)  # графік на завтра всім + попередження половині
-
-    # ---------------------------------------------------------------- тихе спостереження
-
-    def obs(self):
-        return [dict(r) for r in self.con.execute(
-            "SELECT street, house, type, sub_type, start_date, end_date FROM outage_log ORDER BY id")]
-
-    def test_observation_off_by_default(self):
-        self.add(1)
-        self.run_at(11, 0)
-        self.assertEqual(self.obs(), [])
-
-    def test_observation_logs_only_changes_and_sends_nothing(self):
-        self.patches["OBSERVE"] = check.OBSERVE
-        check.OBSERVE = True
-        self.add(1)
-        self.run_at(11, 0)
-        self.assertEqual(len(self.obs()), 1)          # перший знімок: стан «порожньо»
-        self.assertEqual(self.obs()[0]["sub_type"], "")
-        emergency = {"type": "2", "start_date": "11:45 20.11.2026", "end_date": "16:11 20.11.2026",
-                     "sub_type": "Екстренні відключення (Аварійне без застосування графіку погодинних відключень)"}
-        self.houses = {"7": {"sub_type_reason": ["GPV33.1"], **emergency}}
-        self.banner = "Шановні клієнти! В інших районах столиці діють екстрені відключення."
-        sent = self.run_at(11, 50)
-        self.assertEqual(sent, [])                    # людям — нічого
-        log = self.obs()
-        self.assertEqual(len(log), 3)                 # зміна будинку + банер
-        self.assertEqual(log[1]["type"], "2")
-        self.assertEqual(log[1]["end_date"], "16:11 20.11.2026")
-        self.assertEqual(log[2]["street"], "*")
-        self.run_at(12, 0)
-        self.assertEqual(len(self.obs()), 3)          # без змін — без записів
-        self.houses["7"]["end_date"] = "18:00 20.11.2026"
-        self.run_at(12, 10)
-        self.assertEqual(self.obs()[-1]["end_date"], "18:00 20.11.2026")
-        self.houses = {"7": {"sub_type_reason": ["GPV33.1"]}}
-        self.run_at(16, 20)
-        self.assertEqual(self.obs()[-1]["type"], "")  # відключення зникло
-
-    def test_observation_failure_does_not_break_check(self):
-        self.patches["OBSERVE"] = check.OBSERVE
-        check.OBSERVE = True
-        self.add(1)
-        orig = check.observe
-        check.observe = lambda *a: (_ for _ in ()).throw(RuntimeError("boom"))
-        try:
-            self.run_at(9, 0)                         # main() повертає 0 — перевірка жива
-        finally:
-            check.observe = orig
 
 
 if __name__ == "__main__":
@@ -844,42 +795,6 @@ class ChangeLinesTest(unittest.TestCase):
         html_ = check.day_html("2026-12-03", "сьогодні", self.H(*new), "🔄", old=self.H(*old))
         self.assertIn("🔄 Графік змінено повністю", html_)
         self.assertIn("Раніше без світла: 00:00–02:00", html_)
-
-
-class HouseWatchTest(unittest.TestCase):
-    ADMIN = "42"
-    tearDown, add, run_at, texts = CheckerTest.tearDown, CheckerTest.add, CheckerTest.run_at, CheckerTest.texts
-
-    def setUp(self):
-        CheckerTest.setUp(self)
-        self.patches["ADMIN_ID"] = check.ADMIN_ID
-        check.ADMIN_ID = self.ADMIN
-        self.patches["HOUSE_WATCH"] = check.HOUSE_WATCH
-        check.HOUSE_WATCH = True
-        self.patches["OBSERVE"] = check.OBSERVE
-        check.OBSERVE = True  # спостереження за будинком працює в блоці тихого спостереження
-        self.add(self.ADMIN)
-        self.add(1)
-
-    def test_off_by_default(self):
-        check.HOUSE_WATCH = False
-        self.run_at(9, 0)
-        self.assertFalse(any("🏠" in x for x in self.texts(self.ADMIN)))
-
-    def test_baseline_then_changes(self):
-        self.run_at(9, 0)
-        t = [x for x in self.texts(self.ADMIN) if "🏠" in x]
-        self.assertEqual(len(t), 1)
-        self.assertIn("Групи будинку: 33", t[0])
-        self.assertIn("«складна схема»: немає", t[0])
-        self.run_at(9, 10)
-        self.assertFalse(any("🏠" in x for x in self.texts(self.ADMIN)))   # без змін — мовчить
-        self.houses = {"7": {"sub_type_reason": ["GPV32.1", "GPV33.1"], "cek": "1"}}
-        self.run_at(9, 20)
-        t = [x for x in self.texts(self.ADMIN) if "🏠" in x][0]
-        self.assertIn("Групи будинку: 33 → 32, 33", t)
-        self.assertIn("«складна схема»: немає → є (1)", t)
-        self.assertFalse(any("🏠" in x for x in self.texts(1)))           # іншим нічого
 
 
 class WorkerReportTest(unittest.TestCase):

@@ -208,13 +208,8 @@ async function checkTokenExpiry(env, header) {
   const days = Math.floor((exp - Date.now()) / 86400000);
   if (days > 7) return;
   const today = new Date().toISOString().slice(0, 10);
-  const last = await env.DB.prepare("SELECT value FROM meta WHERE key = 'token_expiry_alert'").first();
-  if (last?.value === today) return;
-  await env.DB.prepare(
-    "INSERT INTO meta (key, value) VALUES ('token_expiry_alert', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  )
-    .bind(today)
-    .run();
+  if ((await getMeta(env, "token_expiry_alert")) === today) return;
+  await setMeta(env, "token_expiry_alert", today);
   const [y, mo, d] = exp.toISOString().slice(0, 10).split("-");
   await send(
     env,
@@ -254,20 +249,12 @@ export function splitHouse(text) {
 }
 
 // номер будинку, який людина вказала разом з вулицею (поки обирає вулицю)
-async function setHint(env, chatId, house) {
-  const key = `hint:${chatId}`;
-  if (house == null) return env.DB.prepare("DELETE FROM meta WHERE key = ?").bind(key).run();
-  return env.DB.prepare(
-    "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  )
-    .bind(key, house)
-    .run();
-}
+const setHint = (env, chatId, house) => setMeta(env, `hint:${chatId}`, house);
 
 async function takeHint(env, chatId) {
-  const row = await env.DB.prepare("SELECT value FROM meta WHERE key = ?").bind(`hint:${chatId}`).first();
-  if (row) await setHint(env, chatId, null);
-  return row?.value ?? null;
+  const house = await getMeta(env, `hint:${chatId}`);
+  if (house != null) await setHint(env, chatId, null);
+  return house;
 }
 
 // Лічильник «вулицю не знайдено» по днях (meta nf:YYYY-MM-DD) — лише число, без тексту від людини
@@ -357,11 +344,12 @@ export function kyivNow(d = new Date()) {
   return { date: `${p.year}-${p.month}-${p.day}`, minute: Number(p.hour) * 60 + Number(p.minute) };
 }
 
-function nextDate(iso) {
+function shiftDate(iso, days) {
   const d = new Date(`${iso}T12:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + 1);
+  d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
 }
+const nextDate = (iso) => shiftDate(iso, 1);
 
 // слот = півгодина від півночі сьогодні (0..95)
 const hhmm = (i) => `${String(Math.floor((i % 48) / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`;
@@ -383,13 +371,20 @@ const STATE = {
   "?": { icon: "🟡", now: "можливе відключення", next: "можливе відключення" },
 };
 
+// Графік дня (+ завтра, якщо є) як рядок півгодинних слотів
+function daysHalves(lastDaysJson, date) {
+  const days = JSON.parse(lastDaysJson || "{}");
+  if (!days[date]) return null;
+  const tomorrow = days[nextDate(date)];
+  return { h: halvesOf(days[date]) + (tomorrow ? halvesOf(tomorrow) : ""), tomorrow: !!tomorrow };
+}
+
 // Відповідь на «Коли світло?» за збереженим графіком (last_days)
 export function whenLight(lastDaysJson, now = new Date()) {
   const { date, minute } = kyivNow(now);
-  const days = JSON.parse(lastDaysJson || "{}");
-  if (!days[date]) return "Графіка на сьогодні поки немає.";
-  const tomorrow = days[nextDate(date)];
-  const h = halvesOf(days[date]) + (tomorrow ? halvesOf(tomorrow) : "");
+  const g = daysHalves(lastDaysJson, date);
+  if (!g) return "Графіка на сьогодні поки немає.";
+  const { h, tomorrow } = g;
   const slot = Math.floor(minute / 30);
   const cur = h[slot];
   let j = slot;
@@ -750,10 +745,7 @@ async function onSourceCallback(env, chatId, data) {
     src.live = true;
     await saveSources(env, sources);
     const rec = await svitloRecipients(env, src);
-    const items = rec.map((u) => {
-      const t = src.targets.find(() => true);
-      return { c: u.chat_id, t: svitloIntro(src, t), k: { reply_markup: SVITLO_MUTE_KB } };
-    });
+    const items = rec.map((u) => ({ c: u.chat_id, t: svitloIntro(src, src.targets[0]), k: { reply_markup: SVITLO_MUTE_KB } }));
     // мешканці, які вже отримали знайомство, не отримають знайомство для нових
     for (const u of rec) await setMeta(env, `svitlo_intro:${u.chat_id}`, "1");
     await enqueue(env, items);
@@ -1072,17 +1064,11 @@ async function onCallback(env, cb) {
 
   if ((data === "bc:send" || data === "bc:no") && isAdmin(env, chatId)) {
     await clearButtons();
-    const draft = await env.DB.prepare("SELECT value FROM meta WHERE key = 'broadcast_draft'").first();
+    const draft = await getMeta(env, "broadcast_draft");
     await setMeta(env, "broadcast_draft", null);
     if (data === "bc:no") return send(env, chatId, "Розсилку скасовано.");
     if (!draft) return send(env, chatId, "Чернетку не знайдено — надішліть /broadcast ще раз.");
-    let d;
-    try {
-      d = JSON.parse(draft.value);
-    } catch {
-      d = { body: draft.value, to: null }; // чернетка старого формату
-    }
-    if (typeof d !== "object" || d === null || !d.body) d = { body: draft.value, to: null };
+    const d = JSON.parse(draft);
     await setMeta(
       env,
       "broadcast",
@@ -1141,11 +1127,6 @@ async function onCallback(env, cb) {
 // Розклад GitHub Actions ненадійний, тож запускаємо самі.
 const DISPATCH_ALERT_AFTER = 2; // попереджати лише після стількох невдач поспіль (~20 хв)
 
-const hmKyiv = (iso) => {
-  const m = kyivNow(new Date(iso)).minute;
-  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-};
-
 export function dispatchAlertText(status, sinceIso) {
   if (status === 401 || status === 403 || status === 404) {
     return (
@@ -1156,7 +1137,7 @@ export function dispatchAlertText(status, sinceIso) {
   }
   const what = status ? `помилка ${status}` : "немає з'єднання";
   return (
-    `⚠️ <b>ДТЕК Монітор:</b> збій GitHub (${what}), перевірки не запускаються з ${hmKyiv(sinceIso)}. ` +
+    `⚠️ <b>ДТЕК Монітор:</b> збій GitHub (${what}), перевірки не запускаються з ${kyivTime(sinceIso)}. ` +
     "Робити нічого не потрібно — повідомлю, коли відновляться."
   );
 }
@@ -1186,15 +1167,6 @@ async function onSchedule(env) {
 // Для мешканців джерело вмикає адмін (/svitlo_on); до того — пробний режим: повідомлення бачить лише адмін.
 // Стан кожного джерела: meta svitlo:<id> (остання подія), svitlo_status:<id> (останнє читання), svitlo_fail:<id>.
 
-// Перше джерело (до переходу на кілька джерел воно було вшите в код)
-const LEGACY_SOURCE = {
-  id: "svitlobot_Zrazkivska4",
-  channel: "svitlobot_Zrazkivska4",
-  label: "вул. Зразківська, 4",
-  kind: "near", // near — Світлобот на сусідньому будинку; same — у тому ж будинку
-  checked: true, // кілька днів порівнювали з адресою — про це йдеться в знайомстві
-  targets: [{ street: "просп. Зразківський", house: "7" }],
-};
 const SVITLO_FRESH_MIN = 10; // скільки хвилин вважаємо фактичний стан свіжим після останнього успішного читання
 export const SVITLO_CRON = "*/2 * * * *";
 const SV_SEND_BATCH = 30; // повідомлень за один запуск воркера (ліміт Cloudflare — 50 запитів), решта — у черзі
@@ -1213,9 +1185,7 @@ export function parseSvitlo(html) {
     let date = post.date;
     if (minute > post.minute + 5) {
       // подія до півночі, а пост — після
-      const d = new Date(`${date}T12:00:00Z`);
-      d.setUTCDate(d.getUTCDate() - 1);
-      date = d.toISOString().slice(0, 10);
+      date = shiftDate(date, -1);
     }
     const dm = text.match(/було\s+(?:(\d+)\s*д\S*)?\s*(?:(\d+)\s*год)?\s*(?:(\d+)\s*хв)?/);
     const dur =
@@ -1235,10 +1205,8 @@ const hmMin = (m) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m 
 
 // Що казав графік у момент події: {kind: '-'|'?'|'+', from, to} (слоти від півночі дня події)
 export function scheduleAt(lastDaysJson, date, minute) {
-  const days = JSON.parse(lastDaysJson || "{}");
-  if (!days[date]) return null;
-  const tomorrow = days[nextDate(date)];
-  const h = halvesOf(days[date]) + (tomorrow ? halvesOf(tomorrow) : "");
+  const h = daysHalves(lastDaysJson, date)?.h;
+  if (!h) return null;
   let slot = Math.floor(minute / 30);
   if (h[slot] === "+" && h[slot + 1] && h[slot + 1] !== "+" && minute % 30 >= 20) slot++; // за кілька хв до початку
   const kind = h[slot];
@@ -1249,22 +1217,14 @@ export function scheduleAt(lastDaysJson, date, minute) {
 }
 
 // «за даними Світлобота …» — залежить від того, де стоїть Світлобот
-export const svitloSrc = (src = LEGACY_SOURCE) =>
+export const svitloSrc = (src) =>
   src.kind === "same" ? "за даними Світлобота у вашому будинку" : `за даними Світлобота на сусідньому будинку (${src.label})`;
 const spanFrom = (a, b) => (a >= 48 ? `завтра ${range(a - 48, b - 48)}` : range(a, b));
-
-// Графік дня (+ завтра, якщо є) як рядок півгодинних слотів
-function svitloHalves(lastDaysJson, date) {
-  const days = JSON.parse(lastDaysJson || "{}");
-  if (!days[date]) return null;
-  const tomorrow = days[nextDate(date)];
-  return { h: halvesOf(days[date]) + (tomorrow ? halvesOf(tomorrow) : ""), tomorrow: !!tomorrow };
-}
 
 // Наступне відключення після моменту (дата, хвилина): рядок для повідомлення «з'явилося»
 const SVITLO_EARLY_MIN = 10; // світло дали не раніше, ніж за стільки хвилин до кінця відключення, — це «за графіком»
 export function nextOutageLine(lastDaysJson, date, minute) {
-  const g = svitloHalves(lastDaysJson, date);
+  const g = daysHalves(lastDaysJson, date);
   if (!g) return "";
   const cur = Math.floor(minute / 30);
   let i = cur + 1;
@@ -1287,7 +1247,7 @@ export function nextOutageLine(lastDaysJson, date, minute) {
 
 const addrText = (t) => `${t.street}, ${t.house}`;
 
-export function svitloText(ev, sched, offSched, trial = false, lastDaysJson = null, src = LEGACY_SOURCE) {
+export function svitloText(ev, sched, src, lastDaysJson = null, trial = false) {
   const head = trial
     ? `🧪 <i>Пробний режим (${esc(src.targets.map(addrText).join("; "))}) — так побачать мешканці:</i>\n\n`
     : "";
@@ -1340,24 +1300,11 @@ export function svitloIntro(src, target, forNew = false) {
     "• якщо вимкнете ці повідомлення кнопкою нижче, повернути їх можна командою /svitlo."
   );
 }
-// для сумісності (знайомство першого джерела)
-export const SVITLO_INTRO = svitloIntro(LEGACY_SOURCE, LEGACY_SOURCE.targets[0]);
 const SVITLO_MUTE_KB = { inline_keyboard: [[{ text: "🔕 Не надсилати такі повідомлення", callback_data: "sv:mute" }]] };
 
 // ---- джерела
 
-async function getSources(env) {
-  const raw = await getMeta(env, "svitlo_sources");
-  if (raw) return JSON.parse(raw);
-  // перехід зі старого формату (одне джерело, ключі без id)
-  const src = { ...LEGACY_SOURCE, live: (await getMeta(env, "svitlo_live")) === "1" };
-  for (const k of ["svitlo", "svitlo_status", "svitlo_fail"]) {
-    const v = await getMeta(env, k);
-    if (v) await setMeta(env, `${k}:${src.id}`, v);
-  }
-  await saveSources(env, [src]);
-  return [src];
-}
+const getSources = async (env) => JSON.parse((await getMeta(env, "svitlo_sources")) || "[]");
 async function saveSources(env, list) {
   // знайомство для нових мешканців — готовим текстом, щоб його брала перевірка на GitHub
   const withIntro = list.map((s) => ({ ...s, introNew: svitloIntro(s, s.targets[0], true) }));
@@ -1431,7 +1378,7 @@ export function factText(fact, lastDaysJson, now = new Date()) {
   const head = fact.on
     ? `🟢 <b>Світло є з ${when} — ${esc(svitloSrc(fact.src))}</b>`
     : `🔴 <b>Світла немає з ${when} — ${esc(svitloSrc(fact.src))}</b>`;
-  const g = svitloHalves(lastDaysJson, k.date);
+  const g = daysHalves(lastDaysJson, k.date);
   if (!g) return head;
   const i = Math.floor(k.minute / 30);
   const ch = g.h[i];
@@ -1450,9 +1397,7 @@ export function factText(fact, lastDaysJson, now = new Date()) {
     // початок відключення може бути ще вчора — дивимось і вчорашній графік
     if (a === 0) {
       const days = JSON.parse(lastDaysJson || "{}");
-      const y = new Date(`${k.date}T12:00:00Z`);
-      y.setUTCDate(y.getUTCDate() - 1);
-      const yesterday = days[y.toISOString().slice(0, 10)];
+      const yesterday = days[shiftDate(k.date, -1)];
       if (yesterday) {
         const yh = halvesOf(yesterday);
         while (a > -48 && yh[48 + a - 1] === "-") a--;
@@ -1548,9 +1493,6 @@ async function onSvitloSource(env, src) {
   const last = events[events.length - 1];
   const status = { ok: true, post: last.id, on: last.on, event: `${last.date} ${hmMin(last.minute)}` };
   if (prev && prev.id === last.id) {
-    if (!prev.ev) {
-      await setMeta(env, `svitlo:${sid}`, JSON.stringify({ ...prev, on: last.on, ev: { date: last.date, minute: last.minute } }));
-    }
     await svitloStatus(env, src, { ...status, sent: prev.sent || null });
     return;
   }
@@ -1563,7 +1505,7 @@ async function onSvitloSource(env, src) {
   };
   // стан не змінився (між опитуваннями проскочило коротке «зникло/з'явилося», про яке ми не сповіщали) —
   // зберігаємо час останньої зміни, яку бачили мешканці, а не час блимання
-  if (prev && prev.on === last.on && prev.ev) {
+  if (prev && prev.on === last.on) {
     next.ev = prev.ev;
     next.off = prev.off ?? next.off;
   }
@@ -1575,14 +1517,14 @@ async function onSvitloSource(env, src) {
     if (src.live) {
       items = (await svitloRecipients(env, src)).map((u) => ({
         c: u.chat_id,
-        t: svitloText(last, scheduleAt(u.last_days, last.date, last.minute), null, false, u.last_days, src),
+        t: svitloText(last, scheduleAt(u.last_days, last.date, last.minute), src, u.last_days),
         k: { ...opt, reply_markup: SVITLO_MUTE_KB },
       }));
     } else {
       // пробний режим — лише адміну; графік — першого мешканця адреси (або адміна, якщо мешканців ще немає)
       const r = (await svitloRecipients(env, src))[0];
       const days = r?.last_days || admin?.last_days;
-      items = [{ c: env.ADMIN_CHAT_ID, t: svitloText(last, scheduleAt(days, last.date, last.minute), null, true, days, src), k: opt }];
+      items = [{ c: env.ADMIN_CHAT_ID, t: svitloText(last, scheduleAt(days, last.date, last.minute), src, days, true), k: opt }];
     }
     await enqueue(env, items);
     const d = await drainQueue(env);
@@ -1760,6 +1702,7 @@ export function beaconAskText(kind, since, src) {
     : `⚡ <b>${at[0].toUpperCase()}${at.slice(1)} світло є з ${time}, а у вас ще немає</b>\nУ будинку вже є світло?`;
 }
 
+const BEACON_HOME = { street: "просп. Зразківський", house: "7" }; // будинок, до якого маячок прив'язує «Я вдома»
 const BEACON_TRIAL = "🧪 Пробний режим: повідомлення маячка бачите лише ви";
 const BEACON_MODE = { home: "🏠 Я вдома", away: "🧳 Я поїхав" };
 
@@ -1787,7 +1730,7 @@ async function setBeaconMode(env, chatId, mode) {
     if (mode !== "home") return; // тестовий маячок прив'язує лише «Я вдома»
     await setMeta(env, "beacon_house", null);
   }
-  await setMeta(env, "beacon_cfg", JSON.stringify({ target: cfg?.target || LEGACY_SOURCE.targets[0], mode }));
+  await setMeta(env, "beacon_cfg", JSON.stringify({ target: cfg?.target || BEACON_HOME, mode }));
   const text =
     mode === "home"
       ? "Маячок увімкнено. Телефон має бути в розетці й підключений до Wi-Fi."
@@ -1841,7 +1784,7 @@ async function onBeaconHouse(env, row) {
     const k = kyivNow(new Date(act.since));
     const ev = { on: act.on, date: k.date, minute: k.minute, dur: act.dur };
     const from = act.by === "sv" ? src : { kind: "beacon", targets: [target] };
-    done = await say(svitloText({ ...ev }, scheduleAt(days, k.date, k.minute), null, true, days, { ...from, targets: [target] }));
+    done = await say(svitloText(ev, scheduleAt(days, k.date, k.minute), { ...from, targets: [target] }, days, true));
   } else if (act?.type === "ask") {
     const btn = (text, a) => [{ text, callback_data: `bh:${a}:${act.id}` }];
     const no = act.kind === "off" ? "Ні, лише в мене" : "Ні, ще немає";
