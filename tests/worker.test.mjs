@@ -6,7 +6,7 @@ import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow, parseSvitlo, scheduleAt, svitloText, factText, SVITLO_CRON } from "../worker/src/index.js";
+import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow, parseSvitlo, scheduleAt, svitloText, factText, SVITLO_CRON, beaconStep, kyivMs, schedOffAt, beaconAskText } from "../worker/src/index.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
 const ADMIN = 42;
@@ -947,5 +947,203 @@ describe("маячок", () => {
     await tick();
     assert.equal(sent.length, 1);
     assert.match(sent[0].text, /Світло зникло/);
+  });
+});
+
+// ------------------------------------------------------------ маячок, прив'язаний до будинку
+
+describe("маячок у будинку: логіка", () => {
+  const M = 60000;
+  const T = Date.parse("2026-12-22T12:00:00Z");
+  const at = (m) => T + m * M;
+  // програти хвилини from..to; world(m) -> {sig: {on, since}, sv, schedOff, ans, mode, at}
+  const play = (st, from, to, world) => {
+    const acts = [];
+    for (let m = from; m <= to; m++) {
+      const w = world(m, st);
+      const sig = { on: w.sig.on, since: at(w.sig.since), at: at(w.at ?? m) };
+      const sv = w.sv ? { on: w.sv.on, since: at(w.sv.since) } : null;
+      const r = beaconStep(st, { now: at(m), mode: w.mode || "home", sig, sv, schedOff: !!w.schedOff, ans: w.ans || null });
+      st = r.st;
+      if (r.act) acts.push({ m, ...r.act, since: (r.act.since - T) / M });
+    }
+    return { st, acts, brief: acts.map((a) => (a.type === "say" ? `${a.m}:${a.on ? "on" : "off"}@${a.since}` : `${a.m}:ask-${a.kind}@${a.since}`)) };
+  };
+  const START = { on: true, since: at(-600), local: null, ask: null };
+  const ON = { on: true, since: -600 };
+  const off = (since) => ({ on: false, since });
+
+  test("автоматика на 1–2 хв — тиша, навіть за графіком", () => {
+    const { brief } = play(START, 0, 30, (m) => ({ sig: m >= 1 && m < 3 ? off(1) : { on: true, since: m < 1 ? -600 : 3 }, sv: ON, schedOff: true }));
+    assert.deepEqual(brief, []);
+  });
+  test("автоматика на 8 хв поза графіком — тиша", () => {
+    const { brief } = play(START, 0, 40, (m) => ({ sig: m < 8 ? off(0) : { on: true, since: 8 }, sv: ON }));
+    assert.deepEqual(brief, []);
+  });
+  test("за графіком — через 3 хв, зі справжнім часом; повернення — одразу", () => {
+    const { brief, acts } = play(START, 0, 60, (m) => ({ sig: m < 50 ? off(0) : { on: true, since: 50 }, sv: ON, schedOff: true }));
+    // Світлобот весь час «є» давніше за нашу подію — не заважає
+    assert.deepEqual(brief, ["3:off@0", "50:on@50"]);
+    assert.equal(acts[1].dur, 50);
+  });
+  test("поза графіком: Світлобот підтвердив на 5-й хвилині", () => {
+    const { brief } = play(START, 0, 20, (m) => ({ sig: off(0), sv: m >= 5 ? off(1) : ON }));
+    assert.deepEqual(brief, ["5:off@0"]);
+  });
+  test("поза графіком, Світлобот недоступний — через 12 хв", () => {
+    assert.deepEqual(play(START, 0, 30, () => ({ sig: off(0), sv: null })).brief, ["12:off@0"]);
+  });
+  test("у Світлобота світло є — одне запитання, без відповіді мовчимо", () => {
+    assert.deepEqual(play(START, 0, 60, () => ({ sig: off(0), sv: ON })).brief, ["12:ask-off@0"]);
+  });
+  test("відповідь «так» — повідомлення, стара відповідь не діє", () => {
+    const stale = play(START, 0, 30, () => ({ sig: off(0), sv: ON, ans: { id: "offold", yes: true } }));
+    assert.deepEqual(stale.brief, ["12:ask-off@0"]);
+    const { brief } = play(START, 0, 30, (m, st) => ({ sig: off(0), sv: ON, ans: m >= 20 ? { id: st.ask, yes: true } : null }));
+    assert.deepEqual(brief, ["12:ask-off@0", "20:off@0"]);
+  });
+  test("«лише в мене», потім справжнє відключення — час Світлобота", () => {
+    const { brief } = play(START, 0, 120, (m, st) => ({
+      sig: off(0),
+      sv: m >= 64 ? off(60) : ON,
+      ans: m >= 15 && st.ask ? { id: st.ask, yes: false } : null,
+    }));
+    assert.deepEqual(brief, ["12:ask-off@0", "64:off@60"]);
+  });
+  test("без відповіді, потім Світлобот підтвердив — час Світлобота", () => {
+    assert.deepEqual(play(START, 0, 90, (m) => ({ sig: off(0), sv: m >= 64 ? off(60) : ON })).brief, ["12:ask-off@0", "64:off@60"]);
+  });
+  test("«лише в мене», світло повернулося — тиша", () => {
+    const { brief, st } = play(START, 0, 60, (m, s) => ({
+      sig: m < 40 ? off(0) : { on: true, since: 40 },
+      sv: ON,
+      ans: m >= 15 && s.ask ? { id: s.ask, yes: false } : null,
+    }));
+    assert.deepEqual(brief, ["12:ask-off@0"]);
+    assert.equal(st.local, null);
+  });
+  test("після відключення автоматика тримає квартиру — питаємо, «так» не викликає нового «зникло»", () => {
+    const { brief } = play(START, 0, 300, (m, st) => ({
+      sig: m < 250 ? off(0) : { on: true, since: 250 },
+      sv: m < 4 ? ON : m < 100 ? off(1) : { on: true, since: 98 },
+      ans: m >= 120 && st.ask ? { id: st.ask, yes: true } : null,
+    }));
+    assert.deepEqual(brief, ["4:off@0", "110:ask-on@98", "120:on@98"]);
+  });
+  test("після «так, світло є» нове відключення бачимо за Світлоботом", () => {
+    const { brief } = play(START, 0, 300, (m, st) => ({
+      sig: off(0),
+      sv: m < 4 ? ON : m < 100 ? off(1) : m < 200 ? { on: true, since: 98 } : off(198),
+      ans: m >= 120 && st.ask ? { id: st.ask, yes: true } : null,
+    }));
+    assert.deepEqual(brief, ["4:off@0", "110:ask-on@98", "120:on@98", "200:off@198"]);
+  });
+  test("маячок замовк — повідомляє Світлобот, старі події не повторює", () => {
+    const { acts } = play(START, 0, 200, (m) => ({
+      sig: m < 150 ? ON : ON,
+      at: m < 10 ? m : m < 150 ? 10 : m,
+      sv: m < 60 ? ON : m < 100 ? off(58) : { on: true, since: 98 },
+    }));
+    assert.deepEqual(acts.map((a) => [a.on, a.since, a.by]), [[false, 58, "sv"], [true, 98, "sv"]]);
+    // маячок сказав «зникло» і замовк, а Світлобот ще показує давнє «є» — тиша
+    const q = play({ on: false, since: at(0), local: null, ask: null }, 1, 100, () => ({ sig: off(0), at: 1, sv: ON }));
+    assert.deepEqual(q.brief, []);
+  });
+  test("поїхав — тиша; повернувся — стан узято зі Світлобота", () => {
+    const { brief } = play(START, 0, 200, (m) => ({
+      mode: m < 150 ? "away" : "home",
+      sig: m < 140 ? off(0) : { on: true, since: 140 },
+      sv: m < 60 ? ON : m < 100 ? off(58) : { on: true, since: 98 },
+    }));
+    assert.deepEqual(brief, []);
+  });
+
+  test("київський час ↔ мс, графік ±10 хв", () => {
+    for (const iso of ["2026-12-22T12:05:00Z", "2026-07-01T21:30:00Z", "2026-12-22T22:10:00Z"]) {
+      const k = kyivNow(new Date(iso));
+      assert.equal(kyivMs(k.date, k.minute), Date.parse(iso));
+    }
+    assert.equal(schedOffAt(null, T), false);
+  });
+  test("тексти запитань", () => {
+    const src = { id: "svitlobot_Zrazkivska4" };
+    const t = "2026-12-22T12:05:00Z";
+    assert.equal(beaconAskText("off", t, src), "⚡ <b>У вас немає світла з 14:05, а на Зразківській, 4 є</b>\nСвітла немає в усьому будинку?");
+    assert.equal(beaconAskText("on", t, src), "⚡ <b>На Зразківській, 4 світло є з 14:05, а у вас ще немає</b>\nУ будинку вже є світло?");
+  });
+});
+
+describe("маячок у будинку: пробний режим", () => {
+  const meta = (k) => JSON.parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value ?? "null");
+  const put = (k, v) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
+  const ago = (m) => new Date(Date.now() - m * 60000).toISOString();
+  const SID = "svitlobot_Zrazkivska4";
+  const TARGET = { street: "просп. Зразківський", house: "7" };
+  // сторінка каналу: одна подія «світло є» 10 годин тому
+  const page = () => {
+    const d = new Date(Date.now() - 600 * 60000);
+    const k = kyivNow(d);
+    const hm = `${String(Math.floor(k.minute / 60)).padStart(2, "0")}:${String(k.minute % 60).padStart(2, "0")}`;
+    return `<div class="tgme_widget_message_wrap"><div data-post="${SID}/5"></div>🟢 ${hm} Світло з'явилося<time datetime="${d.toISOString()}"></time></div>`;
+  };
+  const tick = async () => {
+    const telegram = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (String(url).startsWith("https://t.me/") ? new Response(page()) : telegram(url, init));
+    const waits = [];
+    await worker.scheduled({ cron: SVITLO_CRON }, env(), { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    globalThis.fetch = telegram;
+  };
+  const setup = (offMin, mode = "home") => {
+    db.prepare("INSERT INTO users (chat_id, state, street, house) VALUES (7, 'active', ?, ?)").run(TARGET.street, TARGET.house);
+    put("beacon_cfg", { target: TARGET, mode });
+    put("beacon_house", { on: true, since: Date.now() - 900 * 60000, local: null, ask: null, silent: null });
+    put("beacon_sig", { on: 0, since: ago(offMin), at: ago(1) });
+  };
+
+  test("запитання → кнопка «так» → повідомлення лише адміну", async () => {
+    setup(13);
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /У вас немає світла з \d\d:\d\d, а на Зразківській, 4 є/);
+    const [yes, no] = sent[0].reply_markup.inline_keyboard.map((r) => r[0]);
+    assert.deepEqual([yes.text, no.text], ["Так, повідомити всіх", "Ні, лише в мене"]);
+    assert.ok(yes.callback_data.length <= 64);
+    await tick();
+    assert.equal(sent.length, 1);
+    // чужа людина відповісти не може
+    await call({ callback_query: { id: "1", data: yes.callback_data, message: { message_id: 1, chat: { id: 7 } } } });
+    assert.equal(meta("beacon_ans"), null);
+    sent = [];
+    await call({ callback_query: { id: "1", data: yes.callback_data, message: { message_id: 1, chat: { id: ADMIN } } } });
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Пробний режим/);
+    assert.match(sent[0].text, /🔴 <b>Світло зникло о \d\d:\d\d у вашому будинку<\/b>/);
+    assert.equal(String(sent[0].chat_id), String(ADMIN));
+    await tick();
+    assert.equal(sent.length, 1);
+  });
+
+  test("поїхав — ні повідомлень, ні «мовчить»", async () => {
+    setup(30, "away");
+    put("beacon_sig", { on: 0, since: ago(60), at: ago(40) });
+    await tick();
+    assert.equal(sent.length, 0);
+  });
+
+  test("мовчить — попередження з адресою один раз, потім «на зв'язку»", async () => {
+    setup(0);
+    put("beacon_sig", { on: 1, since: ago(900), at: ago(16) });
+    await tick();
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Маячок \(просп\. Зразківський, 7\) мовчить уже 16 хв/);
+    put("beacon_sig", { on: 1, since: ago(900), at: ago(0) });
+    await tick();
+    await tick();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].text, /знову на зв'язку \(перерва 16 хв\)/);
   });
 });

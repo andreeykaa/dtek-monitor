@@ -1053,6 +1053,12 @@ async function onCallback(env, cb) {
     await clearButtons();
     return onSourceCallback(env, chatId, data);
   }
+  if (data.startsWith("bh:") && isAdmin(env, chatId)) {
+    // відповідь на запитання маячка; врахує її найближчий запуск cron
+    const [, answer, id] = data.split(":");
+    await setMeta(env, "beacon_ans", JSON.stringify({ id, yes: answer === "yes" }));
+    return clearButtons();
+  }
   if (data === "sv:mute") {
     await clearButtons();
     await setMeta(env, `svitlo_mute:${chatId}`, "1");
@@ -1280,15 +1286,15 @@ export function svitloText(ev, sched, offSched, trial = false, lastDaysJson = nu
   const head = trial
     ? `🧪 <i>Пробний режим (${esc(src.targets.map(addrText).join("; "))}) — так побачать мешканці:</i>\n\n`
     : "";
-  const from = esc(svitloSrc(src));
+  const from = src.kind === "beacon" ? "у вашому будинку" : `— ${esc(svitloSrc(src))}`;
   if (!ev.on) {
     let line = "";
     if (sched?.kind === "-") line = `📅 За графіком світла не буде до ${untilTime(sched.to)} (відключення ${range(sched.from, sched.to)})`;
     else if (sched?.kind === "?") line = `📅 За графіком можливе відключення ${range(sched.from, sched.to)}`;
     else if (sched?.kind === "+") line = `📅 За графіком світло мало бути до ${untilTime(sched.to)} — це відключення поза графіком`;
-    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} — ${from}</b>` + (line ? `\n${line}` : "");
+    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} ${from}</b>` + (line ? `\n${line}` : "");
   }
-  const lines = [`🟢 <b>Світло з'явилося о ${hmMin(ev.minute)} — ${from}</b>`];
+  const lines = [`🟢 <b>Світло з'явилося о ${hmMin(ev.minute)} ${from}</b>`];
   if (ev.dur != null) lines.push(`⏱ Світла не було ${fmtLeft(ev.dur)}`);
   const next = lastDaysJson ? nextOutageLine(lastDaysJson, ev.date, ev.minute) : "";
   if (next) lines.push(next);
@@ -1629,7 +1635,7 @@ async function onBeaconSignal(env, key, on) {
   return new Response("ok", { headers: { "cache-control": "no-store" } });
 }
 
-const minsBetween = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 60000));
+const minsBetween = (a, b) => Math.max(0, Math.round((new Date(b) - new Date(a)) / 60000)); // ISO або мс
 const kyivTime = (iso) => hmMin(kyivNow(new Date(iso)).minute);
 
 export function beaconText(on, since, dur) {
@@ -1639,10 +1645,13 @@ export function beaconText(on, since, dur) {
 }
 
 async function onBeacon(env) {
-  const { results } = await env.DB.prepare("SELECT key, value FROM meta WHERE key IN ('beacon_sig', 'beacon_state')").all();
+  const { results } = await env.DB.prepare(
+    "SELECT key, value FROM meta WHERE key IN ('beacon_sig', 'beacon_state', 'beacon_cfg', 'beacon_house', 'beacon_ans')"
+  ).all();
   const row = Object.fromEntries(results.map((x) => [x.key, JSON.parse(x.value)]));
   const sig = row.beacon_sig;
   if (!sig) return; // телефон ще не підключали
+  if (row.beacon_cfg) return onBeaconHouse(env, row); // прив'язаний до будинку
   const st = row.beacon_state || { on: sig.on, since: sig.since, silent: null };
   const before = JSON.stringify(row.beacon_state);
   const opt = kyivNow().minute < 7 * 60 ? { disable_notification: true } : {};
@@ -1663,6 +1672,145 @@ async function onBeacon(env) {
     if (await say(text)) st.silent = sig.at;
   }
   if (JSON.stringify(st) !== before) await setMeta(env, "beacon_state", JSON.stringify(st));
+}
+
+// ---------------------------------------------------------------- маячок, прив'язаний до будинку
+// Вмикається лише за наявності meta beacon_cfg = {target: {street, house}, mode: "home" | "away"}; без неї маячок тестовий.
+// Поки що пробний режим: повідомлення бачить лише адмін, мешканці отримують Світлобот, як і раніше.
+// home — головний маячок, Світлобот сусіднього будинку тихо підтверджує; away — маячок ігноруємо.
+
+const BH_TRIP_MIN = 3; // коротші зникнення — автоматика у квартирі
+const BH_CONFIRM_MIN = 12; // поза графіком чекаємо підтвердження Світлобота, потім питаємо адміна
+const MIN = 60000;
+
+// Один крок логіки без побічних ефектів (усі часи — мс).
+// st: {on, since — що востаннє повідомлено; local — sig.since зникнення, про яке відомо, що воно лише у квартирі; ask — id запитання}
+// inp: {now, mode, sig: {on, since, at}, sv: {on, since} | null, schedOff — на момент зникнення за графіком відключення, ans: {id, yes} | null}
+// -> {st, act}: act = {type: "say", on, since, dur, by} | {type: "ask", kind, since, id} | null
+export function beaconStep(st, { now, mode, sig, sv, schedOff, ans }) {
+  const none = (extra) => ({ st: { ...st, ...extra }, act: null });
+  const say = (on, since, by, local = null) => ({
+    st: { on, since, local, ask: null },
+    act: { type: "say", on, since, dur: Math.max(0, Math.round((since - st.since) / MIN)), by },
+  });
+  // подія Світлобота, новіша за те, що вже повідомлено
+  const svNews = sv && sv.on !== st.on && sv.since > st.since;
+
+  if (mode === "away") return sv ? { st: { on: sv.on, since: sv.since, local: null, ask: null }, act: null } : none({ ask: null });
+  if (now - sig.at >= BEACON_SILENT_MIN * MIN) return svNews ? say(sv.on, sv.since, "sv") : none({ ask: null });
+
+  // запитання ставимо один раз; відповідь беремо лише на поточне
+  const ask = (kind, since, onYes, onNo) => {
+    const id = `${kind}${since.toString(36)}`;
+    if (st.ask !== id) return { st: { ...st, ask: id }, act: { type: "ask", kind, since, id } };
+    if (ans?.id !== id) return none();
+    return ans.yes ? onYes() : onNo();
+  };
+
+  if (st.on) {
+    if (sig.on) return none({ ask: null, local: null });
+    if (st.local === sig.since) return svNews ? say(false, sv.since, "beacon") : none(); // у квартирі світла й так немає
+    const off = now - sig.since;
+    if (off < BH_TRIP_MIN * MIN) return none();
+    if (schedOff) return say(false, sig.since, "beacon");
+    // Світлобот підтвердив; якщо в нього зникло значно пізніше — спершу була автоматика, беремо його час
+    if (sv && !sv.on) return say(false, sv.since > sig.since + 10 * MIN ? sv.since : sig.since, "beacon");
+    if (off < BH_CONFIRM_MIN * MIN) return none();
+    if (!sv) return say(false, sig.since, "beacon");
+    return ask("off", sig.since, () => say(false, sig.since, "beacon"), () => none({ local: sig.since }));
+  }
+
+  // маячок мовчав і не бачив повернення світла — точного часу немає, беремо час останнього сигналу
+  if (sig.on) return say(true, sig.since > st.since ? sig.since : sig.at, "beacon");
+  if (svNews && now - sv.since >= BH_CONFIRM_MIN * MIN) {
+    return ask("on", sv.since, () => say(true, sv.since, "beacon", sig.since), () => none());
+  }
+  return none(sv && !sv.on ? { ask: null } : {});
+}
+
+// Київські дата й хвилина -> мс (хвилинна точність)
+export function kyivMs(date, minute) {
+  const guess = Date.parse(`${date}T00:00:00Z`) + minute * MIN;
+  const k = kyivNow(new Date(guess));
+  const local = Date.parse(`${k.date}T00:00:00Z`) + k.minute * MIN;
+  return guess - (local - guess);
+}
+
+// Чи за графіком відключення в цей момент (±10 хв)
+export function schedOffAt(lastDaysJson, ms) {
+  return [-10, 0, 10].some((d) => {
+    const k = kyivNow(new Date(ms + d * MIN));
+    return scheduleAt(lastDaysJson, k.date, k.minute)?.kind === "-";
+  });
+}
+
+const AT_SOURCE = { svitlobot_Zrazkivska4: "на Зразківській, 4" };
+
+export function beaconAskText(kind, since, src) {
+  const at = AT_SOURCE[src?.id] || "на сусідньому будинку";
+  const time = kyivTime(since);
+  return kind === "off"
+    ? `⚡ <b>У вас немає світла з ${time}, а ${at} є</b>\nСвітла немає в усьому будинку?`
+    : `⚡ <b>${at[0].toUpperCase()}${at.slice(1)} світло є з ${time}, а у вас ще немає</b>\nУ будинку вже є світло?`;
+}
+
+async function onBeaconHouse(env, row) {
+  const { target, mode } = row.beacon_cfg;
+  const now = Date.now();
+  const sig = { on: !!row.beacon_sig.on, since: Date.parse(row.beacon_sig.since), at: Date.parse(row.beacon_sig.at) };
+  const src = sourceFor(await getSources(env), target);
+  let sv = null;
+  if (src) {
+    const { results } = await env.DB.prepare("SELECT key, value FROM meta WHERE key IN (?, ?)")
+      .bind(`svitlo:${src.id}`, `svitlo_status:${src.id}`)
+      .all();
+    const m = Object.fromEntries(results.map((x) => [x.key, JSON.parse(x.value)]));
+    const cur = m[`svitlo:${src.id}`];
+    const status = m[`svitlo_status:${src.id}`];
+    if (cur?.ev && status?.ok && now - Date.parse(status.at) <= SVITLO_FRESH_MIN * MIN) {
+      sv = { on: !!cur.on, since: kyivMs(cur.ev.date, cur.ev.minute) };
+    }
+  }
+  const days =
+    (await env.DB.prepare("SELECT last_days FROM users WHERE state = 'active' AND street = ? AND house = ? AND last_days IS NOT NULL LIMIT 1")
+      .bind(target.street, target.house)
+      .first())?.last_days || null;
+
+  const saved = row.beacon_house;
+  const { silent = null, ...st } = saved || { on: sig.on, since: sig.since, local: null, ask: null };
+  const opt = kyivNow().minute < 7 * 60 ? { disable_notification: true } : {};
+  const say = async (text, extra = {}) => !!(await send(env, env.ADMIN_CHAT_ID, text, { ...opt, ...extra })).ok;
+  let next = { ...st };
+  let quiet = silent; // час останнього сигналу, про мовчання після якого вже попередили
+
+  if (mode === "away") quiet = null;
+  else if (quiet && sig.at !== quiet) {
+    if (await say(`✅ Маячок (${esc(addrText(target))}) знову на зв'язку (перерва ${fmtLeft(minsBetween(quiet, sig.at))}).`)) quiet = null;
+  } else if (!quiet && now - sig.at >= BEACON_SILENT_MIN * MIN) {
+    const text =
+      `⚠️ Маячок (${esc(addrText(target))}) мовчить уже ${fmtLeft(minsBetween(sig.at, now))}. ` +
+      `Останній сигнал о ${kyivTime(sig.at)}: ${sig.on ? "світло було" : "світла не було"}. Перевірте телефон і Wi-Fi.`;
+    if (await say(text)) quiet = sig.at;
+  }
+
+  const step = beaconStep(st, { now, mode, sig, sv, schedOff: schedOffAt(days, sig.since), ans: row.beacon_ans || null });
+  const act = step.act;
+  let done = true;
+  if (act?.type === "say") {
+    const k = kyivNow(new Date(act.since));
+    const ev = { on: act.on, date: k.date, minute: k.minute, dur: act.dur };
+    const from = act.by === "sv" ? src : { kind: "beacon", targets: [target] };
+    done = await say(svitloText({ ...ev }, scheduleAt(days, k.date, k.minute), null, true, days, { ...from, targets: [target] }));
+  } else if (act?.type === "ask") {
+    const btn = (text, a) => [{ text, callback_data: `bh:${a}:${act.id}` }];
+    const no = act.kind === "off" ? "Ні, лише в мене" : "Ні, ще немає";
+    done = await say(beaconAskText(act.kind, act.since, src), {
+      reply_markup: { inline_keyboard: [btn("Так, повідомити всіх", "yes"), btn(no, "no")] },
+    });
+  }
+  if (done) next = step.st; // не дійшло — повторимо на наступному запуску
+  const value = JSON.stringify({ ...next, silent: quiet });
+  if (value !== JSON.stringify(saved)) await setMeta(env, "beacon_house", value);
 }
 
 // ---------------------------------------------------------------- entry
