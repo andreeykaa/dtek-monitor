@@ -807,13 +807,13 @@ describe("Світлобот (пробний режим)", () => {
     const btn = last().reply_markup.inline_keyboard.find((r) => r[0].text.startsWith("вул. Тестова"))[0].callback_data;
     await tap(ADMIN, btn);
     const intro = sent.filter((m) => /Нове для мешканців вул\. Тестова Григорія, 3/.test(m.text));
-    assert.equal(intro.length, 30); // за раз — не більше 30
+    assert.equal(intro.length, 40); // за раз — не більше 40
     assert.match(intro[0].text, /у вашому будинку працює Світлобот/);
     assert.doesNotMatch(intro[0].text, /сусіднього/);
-    assert.match(last().text, /Знайомство надіслано: 30 з 45 \(решта — протягом кількох хвилин\)/);
+    assert.match(last().text, /Знайомство надіслано: 40 з 45 \(решта — протягом кількох хвилин\)/);
     sent = [];
     await svitlo(); // черга доходить на наступному запуску
-    assert.equal(sent.filter((m) => /Нове для мешканців/.test(m.text)).length, 15);
+    assert.equal(sent.filter((m) => /Нове для мешканців/.test(m.text)).length, 5);
 
     await msg(ADMIN, "/svitlo_remove");
     const rm = last().reply_markup.inline_keyboard.find((r) => r[0].text.startsWith("вул. Тестова"))[0].callback_data;
@@ -821,6 +821,30 @@ describe("Світлобот (пробний режим)", () => {
     assert.match(last().text, /прибрано/);
     await msg(ADMIN, "/svitlo_list");
     assert.doesNotMatch(plain(last()), /Тестова/);
+  });
+
+  test("два джерела одночасно і повернення світла: не більше 40 за запуск, усі отримують усе по порядку", async () => {
+    const other = { ...SRC, id: "drugyi", channel: "drugyi", live: true, targets: [{ street: "вул. Хрещатик", house: "1" }] };
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'svitlo_sources'").run(JSON.stringify([{ ...SRC, live: true }, other]));
+    const add = db.prepare("INSERT INTO users (chat_id, state, street, house) VALUES (?, 'active', ?, ?)");
+    for (let i = 0; i < 53; i++) add.run(1000 + i, "просп. Зразківський", "7");
+    for (let i = 0; i < 3; i++) add.run(2000 + i, "вул. Хрещатик", "1");
+    page = ON;
+    await svitlo();
+    const OFF2 = post(256, "2026-12-07T14:38:00+00:00", "🔴 16:34 Світло зникло", "🕓 Воно було 20год");
+    const ON2 = post(257, "2026-12-07T14:41:00+00:00", "🟢 16:38 Світло з&#39;явилося", "🕓 Його не було 4хв");
+    const runs = [];
+    for (const p of [ON + OFF2, ON + OFF2 + ON2, ON + OFF2 + ON2, ON + OFF2 + ON2]) {
+      page = p;
+      const before = sent.length;
+      await svitlo();
+      runs.push(sent.length - before);
+    }
+    assert.deepEqual(runs, [40, 40, 32, 0]); // 56 мешканців × 2 події
+    for (const id of [...Array(53).keys()].map((i) => 1000 + i).concat([2000, 2001, 2002])) {
+      const got = sent.filter((m) => m.chat_id === id).map((m) => m.text.slice(0, 2));
+      assert.deepEqual(got, ["🔴", "🟢"]);
+    }
   });
 
   test("сусіднє джерело: адреса Світлобота текстом", async () => {

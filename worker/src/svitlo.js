@@ -11,7 +11,7 @@ import { parseSvitlo, svitloText, svitloIntro } from "./svitlo-text.js";
 
 export const SVITLO_FRESH_MIN = 10; // скільки хвилин вважаємо фактичний стан свіжим після останнього успішного читання
 export const SVITLO_CRON = "*/2 * * * *";
-const SV_SEND_BATCH = 30; // повідомлень за один запуск воркера (ліміт Cloudflare — 50 запитів), решта — у черзі
+const SV_SEND_MAX = 40; // повідомлень за весь запуск воркера: ліміт Cloudflare — 50 запитів, решта — на канали й маячок
 export const SVITLO_MUTE_KB = { inline_keyboard: [[{ text: "🔕 Не надсилати такі повідомлення", callback_data: "sv:mute" }]] };
 
 export const getSources = async (env) => JSON.parse((await getMeta(env, "svitlo_sources")) || "[]");
@@ -59,11 +59,12 @@ export async function enqueue(env, items) {
   await setMeta(env, "sv_queue", JSON.stringify(q));
 }
 
-// Надсилає з черги до `budget` повідомлень. -> {ok, failed, left}
-export async function drainQueue(env, budget = SV_SEND_BATCH) {
+// Надсилає з черги, доки вистачає budget.left (спільний на весь запуск). -> {ok, failed, left}
+export async function drainQueue(env, budget = { left: SV_SEND_MAX }) {
   const q = JSON.parse((await getMeta(env, "sv_queue")) || "[]");
   if (!q.length) return { ok: 0, failed: 0, left: 0 };
-  const now = q.splice(0, budget);
+  const now = q.splice(0, budget.left);
+  budget.left -= now.length;
   const retry = [];
   let ok = 0;
   let failed = 0;
@@ -104,17 +105,18 @@ export async function readChannel(channel) {
 export async function onSvitlo(env) {
   if (!env.ADMIN_CHAT_ID) return;
   // спершу — те, що лишилось у черзі з минулих запусків
-  await drainQueue(env);
+  const budget = { left: SV_SEND_MAX };
+  await drainQueue(env, budget);
   for (const src of await getSources(env)) {
     try {
-      await onSvitloSource(env, src);
+      await onSvitloSource(env, src, budget);
     } catch (e) {
       console.error(`svitlo ${src.id}:`, e?.stack || e);
     }
   }
 }
 
-async function onSvitloSource(env, src) {
+async function onSvitloSource(env, src, budget) {
   const sid = src.id;
   const prev = JSON.parse((await getMeta(env, `svitlo:${sid}`)) || "null");
   const { events, reason } = await readChannel(src.channel);
@@ -181,9 +183,9 @@ async function onSvitloSource(env, src) {
       items = [{ c: env.ADMIN_CHAT_ID, t: svitloText(last, scheduleAt(days, last.date, last.minute), src, days, true), k: opt }];
     }
     await enqueue(env, items);
-    const d = await drainQueue(env);
+    const d = await drainQueue(env, budget);
     if (items.length && d.ok === 0 && d.left >= items.length) {
-      // нічого не дійшло через тимчасовий збій — подію не позначаємо обробленою, черга спробує ще раз
+      // нічого не дійшло (тимчасовий збій або вичерпано межу запуску) — подію не позначаємо обробленою, черга спробує ще раз
       await svitloStatus(env, src, { ...status, sent: { id: last.id, ok: false, retry: true, of: items.length } });
       await setMeta(env, `svitlo:${sid}`, JSON.stringify({ ...next, sent: { id: last.id, ok: false, of: items.length, queued: true } }));
       return;
