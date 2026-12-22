@@ -834,6 +834,8 @@ describe("маячок", () => {
     await worker.scheduled({ cron: SVITLO_CRON }, env(), { waitUntil: (p) => waits.push(p) });
     await Promise.all(waits);
     globalThis.fetch = telegram;
+    // заглушка каналу Світлобота після 5 збоїв дає власне попередження — тут воно не цікавить
+    sent = sent.filter((m) => !m.text.includes("канал Світлобота"));
   };
   // зсунути збережені часи в минуле, ніби минуло mins хвилин
   const pass = (mins) => {
