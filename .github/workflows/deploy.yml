@@ -117,22 +117,6 @@ jobs:
             -d '{"description":"⚡ Графік відключень світла за вашою адресою в Києві — з повідомленнями про кожну зміну.\n\n📡 Дані беру напряму з офіційного сайту ДТЕК Київські електромережі. Щойно графік зміниться чи з'"'"'явиться на завтра — одразу напишу.\n\nℹ️ Це незалежний бот, а не офіційний бот ДТЕК. Працює лише для міста Києва.\n\nНатисніть «Почати», щоб вказати адресу."}' >/dev/null
           echo "Telegram підключено ✅"
 
-      - name: Разове прибирання після /delete
-        # записи людей, яких уже немає в users; після виконання крок видалити
-        continue-on-error: true
-        run: |
-          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database"
-          ID=$(grep -oP 'database_id = "\K[^"]+' wrangler.toml)
-          q() { curl -fsS -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
-            -d "$(jq -n --arg s "$1" '{sql:$s}')" "$API/$ID/query" | jq -ce 'select(.success) | .result[0].results'; }
-          KEYS="(key LIKE 'pin:%' OR key LIKE 'svitlo_mute:%' OR key LIKE 'svitlo_intro:%' OR key LIKE 'remind:%')"
-          GONE="NOT EXISTS (SELECT 1 FROM users u WHERE u.chat_id = CAST(substr(key, instr(key, ':') + 1) AS INTEGER))"
-          COUNT="SELECT substr(key, 1, instr(key, ':') - 1) AS k, count(*) AS total, sum($GONE) AS gone FROM meta WHERE $KEYS GROUP BY 1"
-          R=$(q "$COUNT"); echo "До: $R"
-          echo "$R" | jq -e '(map(.gone) | add) * 4 < (map(.total) | add)' >/dev/null || { echo "::warning::Забагато залишків — не видаляю"; exit 1; }
-          q "DELETE FROM meta WHERE $KEYS AND $GONE" >/dev/null
-          echo "Після: $(q "$COUNT")"
-
       - name: Перша перевірка
         run: gh workflow run check.yml -R "$GITHUB_REPOSITORY" -f reason=deploy || true
         env:
