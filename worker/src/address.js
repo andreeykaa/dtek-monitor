@@ -1,0 +1,151 @@
+// Реєстрація адреси: пошук вулиці, номер будинку, запуск перевірки.
+
+import { ASK_STREET } from "./ui.js";
+import { esc, send } from "./telegram.js";
+import { setUser, setMeta, getMeta } from "./db.js";
+import { triggerCheck } from "./github.js";
+
+const MAX_MATCHES = 8;
+
+export function norm(s) {
+  return String(s ?? "")
+    .toLowerCase()
+    .replace(/[’'ʼ`"«»]/g, "")
+    .replace(/[^\s.]+\./g, " ") // «вул.», «просп.», «т.» тощо
+    .replace(/[-–—,()]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function searchStreets(streets, query, limit = MAX_MATCHES) {
+  const q = norm(query);
+  if (!q) return { total: 0, items: [] };
+  const words = q.split(" ");
+  const raw = String(query).toLowerCase().replace(/\s+/g, " ").trim();
+  const found = [];
+  for (const s of streets) {
+    const n = s.norm ?? norm(s.name);
+    if (!words.every((w) => n.includes(w))) continue;
+    const exactRaw = s.name.toLowerCase().replace(/\s+/g, " ") === raw; // «просп. Голосіївський» повністю
+    const rank = exactRaw ? -1 : n === q ? 0 : n.startsWith(q) ? 1 : (" " + n).includes(" " + q) ? 2 : 3;
+    found.push({ ...s, rank, len: n.length });
+  }
+  found.sort((a, b) => a.rank - b.rank || a.len - b.len || a.name.localeCompare(b.name, "uk"));
+  return { total: found.length, items: found.slice(0, limit) };
+}
+
+let STREETS = null;
+let STREETS_AT = 0;
+
+async function loadStreets(env) {
+  if (STREETS && Date.now() - STREETS_AT < 30 * 60 * 1000) return STREETS;
+  const { results } = await env.DB.prepare("SELECT id, name FROM streets").all();
+  STREETS = results.map((r) => ({ id: r.id, name: r.name, norm: norm(r.name) }));
+  STREETS_AT = Date.now();
+  return STREETS;
+}
+
+export async function askStreet(env, chatId, intro = "") {
+  await setUser(env, chatId, { state: "awaiting_street" });
+  await setHint(env, chatId, null);
+  await send(env, chatId, (intro ? intro + "\n\n" : "") + ASK_STREET, {
+    reply_markup: { remove_keyboard: true },
+  });
+}
+
+export async function chooseStreet(env, chatId, street) {
+  await setUser(env, chatId, { state: "awaiting_house", street });
+  await send(
+    env,
+    chatId,
+    `Вулиця: <b>${esc(street)}</b>\n\n🏠 Тепер введіть <b>номер будинку</b> (як на сайті ДТЕК, напр. <i>7</i>, <i>12а</i>, <i>5/2</i>).`
+  );
+}
+
+// «Голосіївський 7», «просп. Голосіївський, 7а», «Хрещатик буд. 5/2» -> {street, house}
+export function splitHouse(text) {
+  const m = String(text)
+    .trim()
+    .match(/^(.+?)[\s,]+(?:буд(?:инок)?\.?\s*|б\.\s*|№\s*)?(\d{1,4}(?:\s*-?\s*[а-яґєіїa-z])?(?:\s*[\/-]\s*\d{1,4}(?:\s*-?\s*[а-яґєіїa-z])?)?)\s*$/iu);
+  if (!m || !/\p{L}/u.test(m[1])) return null;
+  return { street: m[1].trim(), house: m[2].replace(/\s+/g, "").replace(/(\d)-(\p{L})$/u, "$1$2") };
+}
+
+// номер будинку, який людина вказала разом з вулицею (поки обирає вулицю)
+const setHint = (env, chatId, house) => setMeta(env, `hint:${chatId}`, house);
+
+export async function takeHint(env, chatId) {
+  const house = await getMeta(env, `hint:${chatId}`);
+  if (house != null) await setHint(env, chatId, null);
+  return house;
+}
+
+// Лічильник «вулицю не знайдено» по днях (meta nf:YYYY-MM-DD) — лише число, без тексту від людини
+async function countNotFound(env) {
+  const day = new Date().toISOString().slice(0, 10);
+  await env.DB.prepare(
+    "INSERT INTO meta (key, value) VALUES (?, '1') " +
+      "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
+  )
+    .bind(`nf:${day}`)
+    .run();
+  await env.DB.prepare("DELETE FROM meta WHERE key LIKE 'nf:%' AND key < 'nf:' || date('now', '-30 days')").run();
+}
+
+export async function onStreetText(env, chatId, text) {
+  const streets = await loadStreets(env);
+  // спершу шукаємо як є (бувають вулиці з цифрами: «8 Березня»),
+  // не знайшли — пробуємо відокремити номер будинку в кінці
+  let found = streets.length ? searchStreets(streets, text) : { total: 0, items: [] };
+  let hint = null;
+  if (!found.total) {
+    const split = splitHouse(text);
+    if (split) {
+      const again = streets.length ? searchStreets(streets, split.street) : { total: 0, items: [] };
+      if (again.total || !streets.length) {
+        found = again;
+        hint = split.house;
+        text = split.street;
+      }
+    }
+  }
+  await setHint(env, chatId, hint);
+  if (!streets.length) {
+    // список вулиць ще не завантажено — приймаємо як є, перевірка уточнить
+    return hint ? submitHouse(env, chatId, text.trim(), hint) : chooseStreet(env, chatId, text.trim());
+  }
+  const { total, items } = found;
+  if (!total) {
+    await countNotFound(env);
+    return send(
+      env,
+      chatId,
+      `😕 Не знайшов вулицю «${esc(text)}» у списку ДТЕК.\n\nСпробуйте ввести коротше — лише ключове слово (напр. <i>Голосіївський</i>), або іншу назву вулиці (стару чи нову).`
+    );
+  }
+  const more = total > items.length ? `\n\nЗнайдено ${total} варіантів — якщо вашої немає, уточніть назву.` : "";
+  const note = hint ? `\n🏠 Будинок <b>${esc(hint)}</b> — запам'ятав, вводити ще раз не треба.` : "";
+  await send(env, chatId, `Оберіть вашу вулицю:${note}${more}`, {
+    reply_markup: {
+      inline_keyboard: items.map((s) => [{ text: s.name, callback_data: `st:${s.id}` }]),
+    },
+  });
+}
+
+export async function onHouseText(env, chatId, user, text) {
+  const house = text.trim();
+  if (!house || house.length > 20) {
+    return send(env, chatId, "Введіть, будь ласка, лише номер будинку (напр. <i>7</i> або <i>12а</i>).");
+  }
+  return submitHouse(env, chatId, user.street, house);
+}
+
+export async function submitHouse(env, chatId, street, house) {
+  await setUser(env, chatId, { state: "pending", street, house });
+  const fast = await triggerCheck(env, "address");
+  await send(
+    env,
+    chatId,
+    `📍 <b>${esc(street)}, ${esc(house)}</b>\n\n⏳ Перевіряю адресу на сайті ДТЕК — це займе ${fast ? "1–2 хвилини" : "до 10 хвилин"}. Я напишу, щойно буде результат.`
+  );
+}

@@ -1,4 +1,4 @@
-// Тести Telegram-бота (worker/src/index.js).
+// Тести Telegram-бота (worker/src/).
 // Запуск: node --test tests/
 // Telegram і GitHub замінено заглушками, база D1 — SQLite у пам'яті (node:sqlite, Node 22+).
 
@@ -6,7 +6,14 @@ import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { norm, searchStreets, splitHouse, parseGhDate, groupLabel, whenLight, fmtLeft, kyivNow, parseSvitlo, scheduleAt, svitloText, factText, SVITLO_CRON, beaconStep, kyivMs, schedOffAt, beaconAskText } from "../worker/src/index.js";
+import worker from "../worker/src/index.js";
+import { norm, searchStreets, splitHouse } from "../worker/src/address.js";
+import { parseGhDate } from "../worker/src/github.js";
+import { groupLabel } from "../worker/src/ui.js";
+import { whenLight, fmtLeft, kyivNow, scheduleAt, kyivMs, schedOffAt } from "../worker/src/schedule.js";
+import { parseSvitlo, svitloText, factText } from "../worker/src/svitlo-text.js";
+import { SVITLO_CRON } from "../worker/src/svitlo.js";
+import { beaconStep, beaconAskText } from "../worker/src/beacon.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
 const ADMIN = 42;

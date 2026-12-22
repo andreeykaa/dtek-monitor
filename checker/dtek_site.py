@@ -1,0 +1,118 @@
+"""Сайт ДТЕК: графік усіх груп, будинки вулиць, банер (Playwright)."""
+
+import json
+
+from config import URL, log
+
+FETCH_JS = r"""
+async ({streets}) => {
+  const meta = n => document.querySelector(`meta[name="${n}"]`)?.content;
+  const ajaxUrl = meta('ajaxUrl') || '/ua/ajax';
+  const csrf = meta('csrf-token');
+  let fact = null, allStreets = null;
+  try {
+    if (typeof DisconSchedule !== 'undefined') {
+      fact = DisconSchedule.fact || null;
+      allStreets = DisconSchedule.streets || null;
+    }
+  } catch (e) {}
+  if (!fact) {
+    const m = document.documentElement.outerHTML
+      .match(/DisconSchedule\.fact\s*=\s*(\{[\s\S]*?\})\s*(?:;|<\/script>)/);
+    if (m) { try { fact = JSON.parse(m[1]); } catch (e) {} }
+  }
+  // текст вікна «Шановні клієнти!» (екстрені / аварії — див. classify_banner)
+  let banner = null;
+  try {
+    const t = [...document.querySelectorAll('.modal, [class*="modal"], [class*="popup"], [role="dialog"]')]
+      .map(e => (e.innerText || e.textContent || '').replace(/\s+/g, ' ').trim())
+      .filter(t => /Шановні клієнти/.test(t) && t.length > 25 && t.length < 3000)
+      .sort((a, b) => b.length - a.length)[0];
+    banner = t || null;
+  } catch (e) {}
+  if (!fact || !fact.data || !Object.keys(fact.data).length) {
+    // сторінка без графіка — повертаємо діагностику, без запитів по вулицях
+    let ds = null;
+    try { ds = typeof DisconSchedule !== 'undefined' ? Object.keys(DisconSchedule) : null; } catch (e) {}
+    return {fact: null, diag: {title: document.title, url: location.href, disconKeys: ds,
+            factKeys: fact ? Object.keys(fact) : null, htmlLen: document.documentElement.outerHTML.length}};
+  }
+  const houses = {};
+  const queue = [...streets];
+  const worker = async () => { while (queue.length) { const street = queue.shift();
+    const body = new URLSearchParams();
+    body.append('data[0][name]', 'street');
+    body.append('data[0][value]', street);
+    body.append('method', 'getHomeNum');
+    const headers = {
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+    try {
+      const r = await fetch(ajaxUrl, {method: 'POST', body, headers, credentials: 'same-origin'});
+      const text = await r.text();
+      try { houses[street] = JSON.parse(text); }
+      catch (e) { houses[street] = {error: `HTTP ${r.status}: ${text.slice(0, 200)}`}; }
+    } catch (e) { houses[street] = {error: String(e)}; }
+    await new Promise(r => setTimeout(r, 300));
+  } };
+  await Promise.all([worker(), worker(), worker()]);  // по 3 запити одночасно
+  return {fact, allStreets, houses, banner};
+}
+"""
+
+
+def fetch_site(streets):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        # Спершу Google Chrome, уже встановлений на серверах GitHub (нічого не треба завантажувати),
+        # інакше — Chromium від Playwright (якщо його встановив запасний крок у check.yml)
+        browser = None
+        for kw in ({"channel": "chrome"}, {"channel": "chromium"}, {}):
+            try:
+                browser = p.chromium.launch(headless=True, **kw)
+                break
+            except Exception as e:
+                log(f"Браузер {kw.get('channel', 'типовий')} недоступний: {type(e).__name__}")
+        if browser is None:
+            raise RuntimeError("не вдалося запустити жоден браузер")
+        ua = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              f"(KHTML, like Gecko) Chrome/{browser.version} Safari/537.36")
+        page = browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=ua).new_page()
+        try:
+            last_err = None
+            for attempt in range(3):
+                try:
+                    page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_function(
+                        "() => document.querySelector('meta[name=\"ajaxUrl\"]') || window.DisconSchedule",
+                        timeout=45000,
+                    )
+                    page.wait_for_timeout(1500)
+                    res = page.evaluate(FETCH_JS, {"streets": sorted(streets)})
+                    if not res.get("fact"):
+                        raise RuntimeError(f"сторінка без графіка {json.dumps(res.get('diag'), ensure_ascii=False)}")
+                    return res
+                except Exception as e:
+                    last_err = e
+                    log(f"Спроба {attempt + 1}: {str(e).splitlines()[0]}")
+                    page.wait_for_timeout(10000)
+            raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")
+        finally:
+            browser.close()
+
+
+def flatten_streets(raw) -> list:
+    out = set()
+    if isinstance(raw, dict):
+        for v in raw.values():
+            out.update(flatten_streets(v))
+    elif isinstance(raw, list):
+        for v in raw:
+            if isinstance(v, str):
+                out.add(v.strip())
+            else:
+                out.update(flatten_streets(v))
+    return sorted(s for s in out if s)

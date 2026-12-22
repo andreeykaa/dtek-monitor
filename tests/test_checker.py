@@ -1,5 +1,5 @@
 """
-Тести перевірки графіка (checker/check.py).
+Тести перевірки графіка (checker/).
 Запуск: python -m unittest discover -s tests -v
 
 Сайт ДТЕК, Telegram і базу D1 замінено заглушками (D1 — SQLite у пам'яті),
@@ -18,7 +18,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
-import check  # noqa: E402
+import address, banner, broadcast, check, config, d1, dtek_site, group_fix, pin, schedule, svitlo, telegram, warn  # noqa: E401,E402
+
+MODULES = (address, banner, broadcast, check, config, d1, dtek_site, group_fix, pin, schedule, svitlo, telegram, warn)
+
+
+def patch(name, value):
+    """Підмінити ім'я в усіх модулях перевірки, де воно є."""
+    found = [m for m in MODULES if hasattr(m, name)]
+    assert found, name
+    for m in found:
+        setattr(m, name, value)
+
 
 # Bot API для закріпленого графіка — заглушка за замовчуванням (жодних мережевих запитів у тестах)
 TG_CALLS = []
@@ -34,9 +45,9 @@ def fake_tg_api(method, payload):
 
 
 FAKE_PINNED = [None]
-check.tg_api = fake_tg_api
+patch("tg_api", fake_tg_api)
 
-K = check.KYIV
+K = config.KYIV
 DAY = datetime(2026, 11, 17, tzinfo=K)  # вівторок
 SCHEMA = (ROOT / "worker" / "schema.sql").read_text(encoding="utf-8")
 
@@ -90,16 +101,17 @@ class CheckerTest(unittest.TestCase):
                     "houses": {s: {"data": self.houses, "updateTimestamp": "12:48 20.11.2026"} for s in streets},
                     "banner": self.banner}
 
-        self.patches = {"D1": check.D1, "tg_send": check.tg_send, "fetch_site": check.fetch_site,
-                        "datetime": check.datetime, "log": check.log}
-        check.D1, check.tg_send, check.fetch_site = FakeD1, fake_send, fake_site
-        check.datetime, check.log = FrozenDT, (lambda m: None)
-        self.patches["LIMITER"] = check.LIMITER
-        check.LIMITER = check.RateLimiter(100_000)  # у тестах без ліміту Telegram
+        self.patches = {"D1": d1.D1, "tg_send": telegram.tg_send, "fetch_site": dtek_site.fetch_site,
+                        "datetime": config.datetime, "log": config.log}
+        for name, fake in (("D1", FakeD1), ("tg_send", fake_send), ("fetch_site", fake_site),
+                           ("datetime", FrozenDT), ("log", lambda m: None)):
+            patch(name, fake)
+        self.patches["LIMITER"] = telegram.LIMITER
+        patch("LIMITER", telegram.RateLimiter(100_000))  # у тестах без ліміту Telegram
 
     def tearDown(self):
         for k, v in self.patches.items():
-            setattr(check, k, v)
+            patch(k, v)
         self.con.close()
 
     # ---------------------------------------------------------------- helpers
@@ -341,13 +353,15 @@ class CheckerTest(unittest.TestCase):
                 raise ConnectionResetError(104, "Connection reset by peer")
             return {"ok": True}
 
-        orig_http, orig_sleep = check.http_json, check.time.sleep
-        check.http_json, check.time.sleep = flaky, (lambda s: None)
+        orig_http, orig_sleep = d1.http_json, telegram.time.sleep
+        patch("http_json", flaky)
+        telegram.time.sleep = lambda s: None
         try:
             self.assertEqual(self.patches["tg_send"](1, "x"), "ok")
             self.assertEqual(len(calls), 3)
         finally:
-            check.http_json, check.time.sleep = orig_http, orig_sleep
+            patch("http_json", orig_http)
+            telegram.time.sleep = orig_sleep
 
     # ---------------------------------------------------------------- розсилка
 
@@ -381,13 +395,13 @@ class CheckerTest(unittest.TestCase):
         for i in range(300):
             self.add(1000 + i, warn=i % 2)
         calls = []
-        orig = check.D1.q
+        orig = d1.D1.q
 
         def counting(self_, sql, *p):
             calls.append(sql)
             return orig(self_, sql, *p)
 
-        check.D1.q = counting
+        d1.D1.q = counting
         self.tomorrow = ["yes"] * 24
         self.run_at(12, 30)
         self.assertLessEqual(len(calls), 15)
@@ -424,8 +438,8 @@ class GroupFixTest(CheckerTest):
 
     def setUp(self):
         super().setUp()
-        self.patches["ADMIN_ID"] = check.ADMIN_ID
-        check.ADMIN_ID = "999"
+        self.patches["ADMIN_ID"] = config.ADMIN_ID
+        patch("ADMIN_ID", "999")
 
     def fix(self, val):
         self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('group_fix', ?)", (json.dumps(val),))
@@ -491,15 +505,15 @@ class PinTest(CheckerTest):
 
     def setUp(self):
         super().setUp()
-        self.patches["ADMIN_ID"] = check.ADMIN_ID
-        check.ADMIN_ID = self.ADMIN
-        self.patches["PIN_ALL"] = check.PIN_ALL
-        check.PIN_ALL = False
+        self.patches["ADMIN_ID"] = config.ADMIN_ID
+        patch("ADMIN_ID", self.ADMIN)
+        self.patches["PIN_ALL"] = pin.PIN_ALL
+        patch("PIN_ALL", False)
         TG_CALLS.clear()
         FAKE_PINNED[0] = None
 
     def test_all_users_silently(self):
-        check.PIN_ALL = True
+        patch("PIN_ALL", True)
         self.add(1)
         self.add(2)
         self.run_at(0, 50)
@@ -558,26 +572,26 @@ class PinTest(CheckerTest):
         self.add(1)
         self.run_at(10, 0)
         TG_CALLS.clear()
-        orig = check.tg_api
+        orig = telegram.tg_api
 
         def api(method, payload):
             if method == "editMessageText":
                 TG_CALLS.append((method, payload))
                 return {"ok": False, "description": "Bad Request: message to edit not found"}
             return fake_tg_api(method, payload)
-        check.tg_api = api
+        patch("tg_api", api)
         try:
             self.today = ["yes"] * 24
             self.run_at(10, 10)
         finally:
-            check.tg_api = orig
+            patch("tg_api", orig)
         self.assertEqual(len(self.calls("sendMessage")), 1)
         self.assertEqual(len(self.calls("pinChatMessage")), 1)
 
     def test_no_today_schedule(self):
         u = {"street": "вул. Х", "house": "1", "grp": "GPV33.1"}
         FrozenDT.NOW = DAY
-        self.assertTrue(plain(check.pin_body(u, {})).startswith("📌 Сьогодні, вівторок, 17.11 — графіка немає на сайті ДТЕК"))
+        self.assertTrue(plain(pin.pin_body(u, {})).startswith("📌 Сьогодні, вівторок, 17.11 — графіка немає на сайті ДТЕК"))
 
 
 
@@ -592,20 +606,20 @@ class BannerTest(unittest.TestCase):
 
     def setUp(self):
         CheckerTest.setUp(self)
-        self.patches["ADMIN_ID"] = check.ADMIN_ID
-        check.ADMIN_ID = self.ADMIN
+        self.patches["ADMIN_ID"] = config.ADMIN_ID
+        patch("ADMIN_ID", self.ADMIN)
         self.add(self.ADMIN)   # адмін — теж користувач (для «Зараз за графіком»)
         self.add(1)
 
     def test_classify(self):
-        self.assertEqual(check.classify_banner(NORMAL), "normal")
-        self.assertEqual(check.classify_banner(NORMAL2), "normal")
-        self.assertEqual(check.classify_banner(EMERG), "emergency")
-        self.assertEqual(check.classify_banner(ATTACK), "emergency")
-        self.assertEqual(check.classify_banner(ACCID), "accident")
-        self.assertEqual(check.classify_banner("Шановні клієнти! Щось зовсім нове."), "unknown")
-        self.assertEqual(check.classify_banner(SERVICE), "service")
-        self.assertEqual(check.classify_banner(ATTACK2), "emergency")
+        self.assertEqual(banner.classify_banner(NORMAL), "normal")
+        self.assertEqual(banner.classify_banner(NORMAL2), "normal")
+        self.assertEqual(banner.classify_banner(EMERG), "emergency")
+        self.assertEqual(banner.classify_banner(ATTACK), "emergency")
+        self.assertEqual(banner.classify_banner(ACCID), "accident")
+        self.assertEqual(banner.classify_banner("Шановні клієнти! Щось зовсім нове."), "unknown")
+        self.assertEqual(banner.classify_banner(SERVICE), "service")
+        self.assertEqual(banner.classify_banner(ATTACK2), "emergency")
 
     def test_first_run_silent_then_emergency_and_back(self):
         self.banner = NORMAL
@@ -644,9 +658,9 @@ class BannerTest(unittest.TestCase):
     def test_quote_cleanup(self):
         t = ("Шановні клієнти! \u200bЗа наказом НЕК Укренерго сьогодні діють стабілізаційні відключення "
              "електроенергії. Через аварію в мережі знеструмлений частково Деснянський район. Тут графіки не діють.")
-        self.assertEqual(check.banner_quote(t),
+        self.assertEqual(banner.banner_quote(t),
                          "Через аварію в мережі знеструмлений частково Деснянський район. Тут графіки не діють.")
-        self.assertEqual(check.banner_quote(EMERG), "За наказом НЕК Укренерго введені екстрені відключення "
+        self.assertEqual(banner.banner_quote(EMERG), "За наказом НЕК Укренерго введені екстрені відключення "
                          "електроенергії. Графіки відключень при цьому не діють.")
 
     def test_unknown_only_admin_mode_kept(self):
@@ -688,10 +702,10 @@ class BannerTest(unittest.TestCase):
     def test_now_status(self):
         days = {DAY.date().isoformat(): TODAY}
         at = lambda h, m: DAY + timedelta(hours=h, minutes=m)
-        self.assertEqual(check.now_status(days, at(22, 10)), "🔴 світла немає до кінця доби")
+        self.assertEqual(schedule.now_status(days, at(22, 10)), "🔴 світла немає до кінця доби")
         days[(DAY + timedelta(days=1)).date().isoformat()] = ["no"] * 2 + ["yes"] * 22
-        self.assertEqual(check.now_status(days, at(22, 10)), "🔴 світла немає до 02:00 завтра")
-        self.assertEqual(check.now_status(days, at(19, 0)), "🟢 світло є до 22:00")
+        self.assertEqual(schedule.now_status(days, at(22, 10)), "🔴 світла немає до 02:00 завтра")
+        self.assertEqual(schedule.now_status(days, at(19, 0)), "🟢 світло є до 22:00")
 
     def test_reclassify_after_rule_change(self):
         self.banner = NORMAL
@@ -706,9 +720,9 @@ class BannerTest(unittest.TestCase):
         self.assertEqual(self.run_at(9, 20), [])  # далі без повторів
 
     def test_title_follows_dtek_wording(self):
-        self.assertEqual(check.outage_kind(EMERG), "екстрені")
-        self.assertEqual(check.outage_kind(ATTACK2), "аварійні")
-        self.assertEqual(check.outage_kind(ATTACK), "екстрені")
+        self.assertEqual(banner.outage_kind(EMERG), "екстрені")
+        self.assertEqual(banner.outage_kind(ATTACK2), "аварійні")
+        self.assertEqual(banner.outage_kind(ATTACK), "екстрені")
         self.banner = NORMAL
         self.run_at(19, 0)
         self.banner = ATTACK2
@@ -720,9 +734,9 @@ class BannerTest(unittest.TestCase):
                       self.texts(self.ADMIN)[0])
 
     def test_neutral_title(self):
-        t = check.banner_messages("normal", "emergency", "Шановні клієнти! Графіки відключень сьогодні не діють.", None)
+        t = banner.banner_messages("normal", "emergency", "Шановні клієнти! Графіки відключень сьогодні не діють.", None)
         self.assertIn("🚨 Графіки відключень не діють", t[0][1])
-        end = check.banner_messages("emergency", "normal", NORMAL, None, None)
+        end = banner.banner_messages("emergency", "normal", NORMAL, None, None)
         self.assertEqual(plain(end[0][1]), "✅ Графіки знову діють")
 
 
@@ -731,9 +745,9 @@ class PauseTest(unittest.TestCase):
 
     def setUp(self):
         CheckerTest.setUp(self)
-        self.patches["PAUSED"] = check.PAUSED
-        check.PAUSED = True
-        check.fetch_site = lambda streets: self.fail("на паузі сайт ДТЕК не читаємо")
+        self.patches["PAUSED"] = config.PAUSED
+        patch("PAUSED", True)
+        patch("fetch_site", lambda streets: self.fail("на паузі сайт ДТЕК не читаємо"))
 
     def test_pause_only_broadcast(self):
         self.add(1)
@@ -761,11 +775,11 @@ class ChangeLinesTest(unittest.TestCase):
         for a, b, c in spec:
             for i in range(int(a * 2), int(b * 2)):
                 h[i] = c
-        inv = {v: k for k, v in check.HALF.items()}
+        inv = {v: k for k, v in schedule.HALF.items()}
         return [inv[h[2 * i] + h[2 * i + 1]] for i in range(24)]
 
     def check(self, old, new, expected):
-        self.assertEqual(check.change_lines(self.H(*old), self.H(*new)), expected)
+        self.assertEqual(schedule.change_lines(self.H(*old), self.H(*new)), expected)
 
     def test_all_kinds(self):
         H = self.check
@@ -792,7 +806,7 @@ class ChangeLinesTest(unittest.TestCase):
         old = [(h, h + 2, "-") for h in (0, 4, 8, 12, 16)]
         new = [(h + 1, h + 3, "-") for h in (0, 4, 8, 12, 16)]
         self.check(old, new, ([], True))
-        html_ = check.day_html("2026-12-03", "сьогодні", self.H(*new), "🔄", old=self.H(*old))
+        html_ = schedule.day_html("2026-12-03", "сьогодні", self.H(*new), "🔄", old=self.H(*old))
         self.assertIn("🔄 Графік змінено повністю", html_)
         self.assertIn("Раніше без світла: 00:00–02:00", html_)
 
@@ -803,8 +817,8 @@ class WorkerReportTest(unittest.TestCase):
     def setUp(self):
         CheckerTest.setUp(self)
         self.logs = []
-        self.patches["log"] = check.log
-        check.log = lambda m: self.logs.append(m)
+        self.patches["log"] = config.log
+        patch("log", lambda m: self.logs.append(m))
         self.add(1)
 
     def meta(self, key, value):

@@ -1,0 +1,77 @@
+// Команди мешканця: «Коли світло?», графік, попередження за 30 хв, відгуки.
+
+import { mainKeyboard, kbFor, WARN_ON_TEXT, WARN_OFF_TEXT, groupLabel } from "./ui.js";
+import { esc, send } from "./telegram.js";
+import { setUser, setMeta, getMeta } from "./db.js";
+import { whenLight } from "./schedule.js";
+import { factText } from "./svitlo-text.js";
+import { svitloFact } from "./svitlo.js";
+
+export async function showNow(env, chatId, user) {
+  if (!user || user.state !== "active") return showStatus(env, chatId, user);
+  const fact = await svitloFact(env, user);
+  const text = fact ? factText(fact, user.last_days) : whenLight(user.last_days);
+  return send(env, chatId, text, { reply_markup: kbFor(user) });
+}
+
+export async function showStatus(env, chatId, user) {
+  if (!user || user.state === "awaiting_street" || user.state === "awaiting_house") {
+    return send(env, chatId, "Спершу вкажіть адресу — /address");
+  }
+  if (user.state === "pending") {
+    return send(env, chatId, "⏳ Адреса ще перевіряється, зачекайте трохи.");
+  }
+  if (user.state === "stopped") {
+    return send(env, chatId, "Ви відписані від сповіщень. /start — підписатися знову.");
+  }
+  if (!user.last_text) {
+    return send(env, chatId, "Графік ще не отримано — спробуйте за кілька хвилин.", {
+      reply_markup: kbFor(user),
+    });
+  }
+  return send(env, chatId, user.last_text, { reply_markup: kbFor(user) });
+}
+
+export async function setWarn(env, chatId, user, on) {
+  if (!user || user.state !== "active") return send(env, chatId, "Спершу вкажіть адресу — /address");
+  if ((user.warn === 1) === on) {
+    return send(
+      env,
+      chatId,
+      on ? "⏰ Попередження про світло вже увімкнено." : "🔕 Попередження про світло вже вимкнено.",
+      { reply_markup: mainKeyboard(on) }
+    );
+  }
+  await setUser(env, chatId, { warn: on ? 1 : 0 });
+  return send(env, chatId, on ? WARN_ON_TEXT : WARN_OFF_TEXT, { reply_markup: mainKeyboard(on) });
+}
+
+const FEEDBACK_MAX = 2000;
+
+export async function sendFeedback(env, chatId, user, body) {
+  if (!env.ADMIN_CHAT_ID) return send(env, chatId, "Наразі відгуки недоступні.");
+  if (body.length > FEEDBACK_MAX) {
+    return send(env, chatId, `Задовге повідомлення: ${body.length} символів (максимум ${FEEDBACK_MAX}).`);
+  }
+  const last = Number(await getMeta(env, `fblast:${chatId}`)) || 0;
+  if (Date.now() - last < 30_000) return send(env, chatId, "Зачекайте трохи перед наступним повідомленням 🙏");
+  const addr = user?.street ? `📍 ${esc(user.street)}${user.house ? ", " + esc(user.house) : ""}` : "📍 адреса не вказана";
+  const grp = user?.grp ? ` · група ${esc(groupLabel(user.grp))}` : "";
+  const res = await send(
+    env,
+    env.ADMIN_CHAT_ID,
+    `💬 <b>Відгук</b>\n${addr}${grp}\n\n${esc(body)}\n\n<i>Щоб відповісти — зробіть Reply на це повідомлення.</i>`
+  );
+  if (!res?.ok) return send(env, chatId, "Не вдалося передати повідомлення, спробуйте пізніше.");
+  await setMeta(env, `fbmsg:${res.result.message_id}`, String(chatId));
+  await setMeta(env, `fblast:${chatId}`, String(Date.now()));
+  return send(env, chatId, "✅ Дякую! Ваше повідомлення передано.");
+}
+
+export async function onAdminReply(env, msg) {
+  const target = await getMeta(env, `fbmsg:${msg.reply_to_message.message_id}`);
+  if (!target) return false; // це не відповідь на відгук
+  const res = await send(env, target, `💬 <b>Відповідь адміністратора</b>\n\n${esc(msg.text)}`);
+  await send(env, msg.chat.id, res?.ok ? "✅ Відповідь надіслано." : "⚠️ Не вдалося надіслати — можливо, користувач заблокував бота.");
+  return true;
+}
