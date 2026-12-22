@@ -915,7 +915,7 @@ async function onAdminReply(env, msg) {
   return true;
 }
 
-async function onMessage(env, msg) {
+async function onMessage(env, msg, origin) {
   if (msg.chat?.type !== "private" || typeof msg.text !== "string") return;
   const chatId = msg.chat.id;
   const text = msg.text.trim();
@@ -1010,6 +1010,7 @@ async function onMessage(env, msg) {
   }
   if (cmd === "/remind" && isAdmin(env, chatId)) return onRemind(env, chatId);
   if (cmd === "/group_fix" && isAdmin(env, chatId)) return onGroupFix(env, chatId);
+  if (cmd === "/beacon_add" && isAdmin(env, chatId)) return onBeaconAdd(env, chatId, origin);
 
   if (!user) return askStreet(env, chatId, WELCOME);
   if (cmd) return send(env, chatId, HELP);
@@ -1588,12 +1589,93 @@ async function onSvitloSource(env, src) {
   await svitloStatus(env, src, { ...status, sent: next.sent });
 }
 
+// ---------------------------------------------------------------- маячок: телефон у розетці сам повідомляє про світло
+// Телефон відкриває /beacon/<ключ>/on або /off при зміні живлення і раз на 5 хв (пульс).
+// Поки що тестовий: не прив'язаний до будинку, повідомлення отримує лише адмін.
+// meta: beacon_key — секретний ключ (не виводити в журнали!), beacon_sig — останній сигнал {on, since, at},
+// beacon_state — що вже повідомлено {on, since, silent}. Сигнал пише запит, стан — лише cron, тож вони не перетирають одне одного.
+
+const BEACON_SILENT_MIN = 15; // скільки хвилин без сигналів — «маячок мовчить»
+const BEACON_PATH = /^\/beacon\/([0-9a-f]{48})\/(on|off)$/;
+
+async function onBeaconAdd(env, chatId, origin) {
+  let key = await getMeta(env, "beacon_key");
+  const isNew = !key;
+  if (isNew) {
+    key = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    await setMeta(env, "beacon_key", key);
+  }
+  // <code> — щоб посилання не відкрили випадковим дотиком: це був би справжній сигнал
+  const link = (s) => `<code>${origin}/beacon/${key}/${s}</code>`;
+  return send(
+    env,
+    chatId,
+    `📡 <b>Тестовий маячок ${isNew ? "створено" : "вже створено"}</b>\nПовідомлення бачите лише ви.\n\n` +
+      `Посилання для телефона (нікому не показуйте):\n\nСвітло є:\n${link("on")}\n\nСвітла немає:\n${link("off")}`
+  );
+}
+
+async function onBeaconSignal(env, key, on) {
+  if (key !== (await getMeta(env, "beacon_key"))) return new Response("forbidden", { status: 403 });
+  const now = new Date().toISOString();
+  // одним запитом: since змінюється лише разом зі станом
+  await env.DB.prepare(
+    "INSERT INTO meta (key, value) VALUES ('beacon_sig', json_object('on', ?1, 'since', ?2, 'at', ?2)) " +
+      "ON CONFLICT(key) DO UPDATE SET value = json_object('on', ?1, 'since', " +
+      "CASE WHEN json_extract(meta.value, '$.on') = ?1 THEN json_extract(meta.value, '$.since') ELSE ?2 END, 'at', ?2)"
+  )
+    .bind(on ? 1 : 0, now)
+    .run();
+  return new Response("ok", { headers: { "cache-control": "no-store" } });
+}
+
+const minsBetween = (a, b) => Math.max(0, Math.round((Date.parse(b) - Date.parse(a)) / 60000));
+const kyivTime = (iso) => hmMin(kyivNow(new Date(iso)).minute);
+
+export function beaconText(on, since, dur) {
+  const head = "🧪 <i>Тестовий маячок — бачите лише ви</i>\n\n";
+  if (!on) return `${head}🔴 <b>Світло зникло о ${kyivTime(since)}</b>`;
+  return `${head}🟢 <b>Світло з'явилося о ${kyivTime(since)}</b>\n⏱ Світла не було ${fmtLeft(dur)}`;
+}
+
+async function onBeacon(env) {
+  const { results } = await env.DB.prepare("SELECT key, value FROM meta WHERE key IN ('beacon_sig', 'beacon_state')").all();
+  const row = Object.fromEntries(results.map((x) => [x.key, JSON.parse(x.value)]));
+  const sig = row.beacon_sig;
+  if (!sig) return; // телефон ще не підключали
+  const st = row.beacon_state || { on: sig.on, since: sig.since, silent: null };
+  const before = JSON.stringify(row.beacon_state);
+  const opt = kyivNow().minute < 7 * 60 ? { disable_notification: true } : {};
+  const say = async (text) => !!(await send(env, env.ADMIN_CHAT_ID, text, opt)).ok; // не дійшло — повторимо наступного разу
+
+  if (st.silent && sig.at !== st.silent) {
+    if (await say(`✅ Маячок (тестовий) знову на зв'язку (перерва ${fmtLeft(minsBetween(st.silent, sig.at))}).`)) st.silent = null;
+  }
+  // коротке блимання між двома запусками стану не змінює — про нього не пишемо
+  if (sig.on !== st.on && (await say(beaconText(sig.on, sig.since, minsBetween(st.since, sig.since))))) {
+    st.on = sig.on;
+    st.since = sig.since;
+  }
+  const quiet = minsBetween(sig.at, new Date().toISOString());
+  if (!st.silent && quiet >= BEACON_SILENT_MIN) {
+    const was = sig.on ? "світло було" : "світла не було";
+    const text = `⚠️ Маячок (тестовий) мовчить уже ${fmtLeft(quiet)}. Останній сигнал о ${kyivTime(sig.at)}: ${was}. Перевірте телефон і Wi-Fi.`;
+    if (await say(text)) st.silent = sig.at;
+  }
+  if (JSON.stringify(st) !== before) await setMeta(env, "beacon_state", JSON.stringify(st));
+}
+
 // ---------------------------------------------------------------- entry
 
 export default {
   async scheduled(event, env, ctx) {
     if (event?.cron === SVITLO_CRON) {
-      ctx.waitUntil(onSvitlo(env).catch((e) => console.error("svitlo error:", e?.stack || e)));
+      ctx.waitUntil(
+        onSvitlo(env)
+          .catch((e) => console.error("svitlo error:", e?.stack || e))
+          .then(() => env.ADMIN_CHAT_ID && onBeacon(env))
+          .catch((e) => console.error("beacon error:", e?.stack || e))
+      );
       return;
     }
     ctx.waitUntil(onSchedule(env).catch((e) => console.error("schedule error:", e?.stack || e)));
@@ -1607,13 +1689,15 @@ export default {
       }
       const update = await request.json();
       const job = update.message
-        ? onMessage(env, update.message)
+        ? onMessage(env, update.message, url.origin)
         : update.callback_query
           ? onCallback(env, update.callback_query)
           : null;
       if (job) ctx.waitUntil(job.catch((e) => console.error("handler error:", e?.stack || e)));
       return new Response("ok");
     }
+    const beacon = url.pathname.match(BEACON_PATH);
+    if (beacon && ["GET", "POST"].includes(request.method)) return onBeaconSignal(env, beacon[1], beacon[2] === "on");
     return new Response("ДТЕК Монітор працює", { headers: { "content-type": "text/plain; charset=utf-8" } });
   },
 };

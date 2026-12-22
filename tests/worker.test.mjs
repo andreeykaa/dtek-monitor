@@ -820,3 +820,130 @@ describe("Світлобот (пробний режим)", () => {
     assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 'svitlo%'").get().n, 0);
   });
 });
+
+// ------------------------------------------------------------ маячок (телефон у розетці)
+
+describe("маячок", () => {
+  const meta = (k) => db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value;
+  const hit = (path, method = "GET") => worker.fetch(new Request(`https://x${path}`, { method }), env(), { waitUntil() {} });
+  const signal = (s) => hit(`/beacon/${meta("beacon_key")}/${s}`);
+  const tick = async () => {
+    const telegram = globalThis.fetch;
+    globalThis.fetch = async (url, init) => (String(url).startsWith("https://t.me/") ? new Response("", { status: 500 }) : telegram(url, init));
+    const waits = [];
+    await worker.scheduled({ cron: SVITLO_CRON }, env(), { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    globalThis.fetch = telegram;
+  };
+  // зсунути збережені часи в минуле, ніби минуло mins хвилин
+  const pass = (mins) => {
+    for (const k of ["beacon_sig", "beacon_state"]) {
+      if (!meta(k)) continue;
+      const o = JSON.parse(meta(k));
+      for (const f of ["since", "at", "silent"]) if (o[f]) o[f] = new Date(Date.parse(o[f]) - mins * 60000).toISOString();
+      db.prepare("UPDATE meta SET value = ? WHERE key = ?").run(JSON.stringify(o), k);
+    }
+  };
+  const create = async () => {
+    await call({ message: { chat: { id: ADMIN, type: "private" }, text: "/beacon_add" } });
+    const m = sent.at(-1);
+    sent = [];
+    return m;
+  };
+
+  test("створення: лише адмін, повторна команда не змінює ключ", async () => {
+    await call({ message: { chat: { id: 5, type: "private" }, text: "/beacon_add" } });
+    assert.equal(meta("beacon_key"), undefined);
+    const a = await create();
+    const key = meta("beacon_key");
+    assert.match(key, /^[0-9a-f]{48}$/);
+    assert.ok(a.text.includes(`<code>https://x/beacon/${key}/on</code>`));
+    assert.ok(a.text.includes(`<code>https://x/beacon/${key}/off</code>`));
+    assert.equal(a.link_preview_options.is_disabled, true);
+    assert.match((await create()).text, /вже створено/);
+    assert.equal(meta("beacon_key"), key);
+  });
+
+  test("чужий ключ не приймаємо", async () => {
+    assert.equal((await hit(`/beacon/${"0".repeat(48)}/off`)).status, 403); // маячка ще немає
+    await create();
+    assert.equal((await hit(`/beacon/${"0".repeat(48)}/off`)).status, 403);
+    assert.equal(meta("beacon_sig"), undefined);
+  });
+
+  test("зникло → з'явилося, лише адміну; пульс не повторює повідомлень", async () => {
+    db.prepare("INSERT INTO users (chat_id, state, street, house) VALUES (7, 'active', 'просп. Зразківський', '7')").run();
+    await create();
+    assert.equal((await signal("on")).status, 200);
+    await tick();
+    assert.equal(sent.length, 0); // перший сигнал — лише запам'ятовуємо
+    await signal("off");
+    await tick();
+    await signal("off");
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /^🧪 <i>Тестовий маячок — бачите лише ви<\/i>\n\n🔴 <b>Світло зникло о \d\d:\d\d<\/b>$/);
+    pass(10);
+    await signal("on");
+    await tick();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].text, /🟢 <b>Світло з'явилося о \d\d:\d\d<\/b>\n⏱ Світла не було 10 хв$/);
+    assert.ok(sent.every((m) => String(m.chat_id) === String(ADMIN)));
+  });
+
+  test("пульс не змінює час події", async () => {
+    await create();
+    await signal("off");
+    pass(5);
+    const since = JSON.parse(meta("beacon_sig")).since;
+    await signal("off");
+    const s = JSON.parse(meta("beacon_sig"));
+    assert.equal(s.since, since);
+    assert.notEqual(s.at, since);
+  });
+
+  test("коротке блимання між запусками — без повідомлень", async () => {
+    await create();
+    await signal("on");
+    await tick();
+    await signal("off");
+    await signal("on");
+    await tick();
+    assert.equal(sent.length, 0);
+  });
+
+  test("мовчить 15 хв — одне попередження, потім «знову на зв'язку»", async () => {
+    await create();
+    await signal("on");
+    await tick();
+    pass(14);
+    await tick();
+    assert.equal(sent.length, 0);
+    pass(1);
+    await tick();
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /мовчить уже 15 хв\. Останній сигнал о \d\d:\d\d: світло було\. Перевірте телефон і Wi-Fi\./);
+    pass(25);
+    await signal("on");
+    await tick();
+    await tick();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].text, /знову на зв'язку \(перерва 40 хв\)/);
+  });
+
+  test("Telegram не прийняв — повторюємо на наступному запуску", async () => {
+    await create();
+    await signal("on");
+    await tick();
+    await signal("off");
+    const ok = globalThis.fetch;
+    globalThis.fetch = async () => Response.json({ ok: false, error_code: 400 }, { status: 400 });
+    await tick();
+    globalThis.fetch = ok;
+    assert.equal(sent.length, 0);
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Світло зникло/);
+  });
+});
