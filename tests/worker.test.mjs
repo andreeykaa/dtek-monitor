@@ -14,6 +14,8 @@ import { whenLight, fmtLeft, kyivNow, scheduleAt, kyivMs, schedOffAt } from "../
 import { parseSvitlo, svitloText, factText } from "../worker/src/svitlo-text.js";
 import { SVITLO_CRON } from "../worker/src/svitlo.js";
 import { beaconStep, beaconAskText } from "../worker/src/beacon.js";
+import { classifyNews, isExtreme } from "../worker/src/news-text.js";
+import { onNews } from "../worker/src/news.js";
 import { resetFlood } from "../worker/src/limits.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
@@ -450,6 +452,138 @@ describe("аварійний режим: /emergency_on, /emergency_off", () => {
     const fact = { src: SRC, on: false, date: "2026-12-10", minute: 14 * 60 };
     const t = plain({ text: factText(fact, days, new Date("2026-12-10T13:00:00Z"), true) });
     assert.match(t, /^🔴 Світла немає з 14:00 — .*\n🚨 Графіки зараз не діють$/);
+  });
+});
+
+describe("новини про графіки: розпізнавання", () => {
+  const posts = JSON.parse(fs.readFileSync(new URL("./news-posts.json", import.meta.url), "utf8"));
+  for (const p of posts) {
+    test(`${p.at.slice(0, 10)} ${p.post}: ${p.kind}`, () => assert.equal(classifyNews(p.text), p.kind));
+  }
+  test("без поділу на рядки район теж не стає всім містом", () => {
+    for (const p of posts.filter((x) => x.kind === "part")) {
+      assert.notEqual(classifyNews(p.text.replace(/\n/g, " ")), "all", p.post);
+    }
+  });
+  test("банер сайту", () => {
+    const N = "Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. ";
+    const cases = [
+      ["end", N + "Будь ласка, розумно споживайте електроенергію — це допоможе уникнути екстрених відключень."],
+      ["end", N + "Індивідуальні графіки за адресою доступні на сайті."],
+      ["part", N + "Через аварію в мережі знеструмлені частково Солом'янський, Оболонський райони. Тут графіки не діють."],
+      ["part", "Шановні клієнти! За наказом НЕК Укренерго в Деснянському районі введені екстрені відключення електроенергії. Графіки відключень при цьому не діють."],
+      ["all", "Шановні клієнти! За наказом НЕК Укренерго введені екстрені відключення електроенергії. Графіки відключень при цьому не діють. Будь ласка, розумно споживайте електроенергію."],
+      ["all", "Шановні клієнти! Через масовану атаку без світла залишилася частина мешканців Печерського району. В інших районах столиці діють екстрені відключення через пошкодження обладнання."],
+      ["all", "Шановні клієнти! Через атаку на енергообʼєкти в столиці зафіксовано аварійні відключення світла, через це стабілізаційні графіки не діють."],
+      ["service", "Шановні клієнти! Ми проводимо технічні роботи, деякі сервіси тимчасово недоступні."],
+      ["unknown", "Шановні клієнти! Щось зовсім нове."],
+    ];
+    for (const [kind, text] of cases) assert.equal(classifyNews(text, { banner: true }), kind, text);
+  });
+  test("заголовок «екстрені» — лише коли їх так назвали", () => {
+    assert.ok(isExtreme("Київ: запроваджені екстрені відключення"));
+    assert.ok(!isExtreme("Графіки не діють. Екстрені служби працюють"));
+  });
+});
+
+describe("новини про графіки: запитання адміну", () => {
+  const T0 = Date.parse("2026-12-02T07:00:00Z");
+  const meta = (k) => JSON.parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value ?? "null");
+  const setM = (k, v) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
+  const buttons = (m) => m.reply_markup?.inline_keyboard.map((r) => r[0].callback_data);
+  const ALL = "‼️Київ: за командою Укренерго запроваджені екстрені відключення<br/><br/>Графіки не діють.";
+  const PART = "‼️Деснянський район: зафіксовано відключення світла. Графіки не діють<br/>В інших районах Києва діють стабілізаційні відключення.";
+  const END = "💡Київ: повертаємось до графіків. Екстрені відключення скасовані";
+  let pages, now;
+  const post = (ch, id, text, at = now) =>
+    `<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message" data-post="${ch}/${id}">` +
+    `<div class="tgme_widget_message_text js-message_text" dir="auto">${text}</div><time datetime="${new Date(at).toISOString()}"></time></div></div>`;
+  const add = (ch, id, text, at) => (pages[ch] += post(ch, id, text, at));
+  const tick = async (n = 2) => {
+    for (let i = 0; i < n; i++) await onNews(env(), (now += 120_000)); // два запуски — обидва канали
+  };
+  beforeEach(async () => {
+    now = T0;
+    pages = { dtek_ua: post("dtek_ua", 10, ALL), VA_Kyiv: post("VA_Kyiv", 50, "Доброго ранку") };
+    const tg = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const ch = url.match(/^https:\/\/t\.me\/s\/(\w+)$/)?.[1];
+      return ch ? new Response(pages[ch], { status: pages[ch] ? 200 : 500 }) : tg(url, init);
+    };
+    addActive(1);
+    await tick(); // перший запуск лише запам'ятовує
+    assert.equal(sent.length, 0);
+  });
+
+  test("весь Київ: питає адміна, саме нічого не вмикає; повтор КМВА — без другого запитання", async () => {
+    add("dtek_ua", 11, ALL);
+    await tick();
+    add("VA_Kyiv", 51, ALL);
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.equal(String(sent[0].chat_id), String(ADMIN));
+    assert.match(sent[0].text, /по всьому Києву[\s\S]*t\.me\/dtek_ua\/11/);
+    assert.deepEqual(buttons(sent[0]), ["em:on:all:e", "em:on:quiet", "em:no"]);
+    assert.equal(meta("emergency"), null);
+    assert.equal(meta("broadcast"), null);
+    await tap(ADMIN, "em:on:all:e");
+    assert.ok(meta("emergency"));
+    assert.match(meta("broadcast").html, /🚨 <b>Екстрені відключення по Києву<\/b>/);
+  });
+  test("окремий район: лише до відома, без кнопок", async () => {
+    add("dtek_ua", 11, PART);
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /лише в частині Києва/);
+    assert.equal(buttons(sent[0]), undefined);
+  });
+  test("кінець: питає лише в аварійному режимі", async () => {
+    add("VA_Kyiv", 51, END);
+    await tick();
+    assert.equal(sent.length, 0);
+    setM("emergency", { at: "2026-12-02T07:00:00Z" });
+    add("VA_Kyiv", 52, END);
+    await tick();
+    assert.deepEqual(buttons(sent[0]), ["em:off:all", "em:off:quiet", "em:no"]);
+    assert.ok(meta("emergency")); // без кнопки не вимикається
+  });
+  test("режим уже ввімкнено — підтвердження без кнопок", async () => {
+    setM("emergency", { at: "2026-12-02T07:00:00Z" });
+    add("dtek_ua", 11, ALL);
+    await tick();
+    assert.match(sent[0].text, /уже ввімкнено/);
+    assert.equal(buttons(sent[0]), undefined);
+  });
+  test("не доставлено — питає ще раз; старий допис — ні", async () => {
+    add("dtek_ua", 11, ALL);
+    tgFail = 100;
+    await tick();
+    assert.equal(sent.length, 0);
+    tgFail = 0;
+    await tick();
+    assert.equal(sent.length, 1);
+    now += 24 * 3600_000;
+    add("dtek_ua", 12, ALL, now - 7 * 3600_000);
+    await tick();
+    assert.equal(sent.length, 1);
+  });
+  test("банер: технічні роботи — тиша, новий текст — запитання", async () => {
+    setM("banner", { text: "Шановні клієнти! Ми проводимо технічні роботи." });
+    await tick();
+    setM("banner", { text: "Шановні клієнти! Введені екстрені відключення електроенергії. Графіки не діють." });
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Банер на сайті ДТЕК/);
+    assert.equal(buttons(sent[0])[0], "em:on:all:e");
+    setM("banner", { text: "Шановні клієнти! Щось <нове>." });
+    await tick();
+    assert.match(last().text, /не розпізнав[\s\S]*&lt;нове&gt;/);
+  });
+  test("канал не читається ~годину — одне попередження", async () => {
+    pages.dtek_ua = "";
+    await tick(40);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /не вдається прочитати канал ДТЕК/);
   });
 });
 

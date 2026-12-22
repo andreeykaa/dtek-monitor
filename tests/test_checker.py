@@ -451,27 +451,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-# ------------------------------------------------------------ банер ДТЕК (пробний режим)
-
-NORMAL = ("Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. "
-          "Будь ласка, розумно споживайте електроенергію — це допоможе зменшити навантаження на мережу "
-          "та уникнути екстрених відключень.")
-NORMAL2 = ("Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. "
-           "Індивідуальні графіки за адресою доступні на сайті.")
-EMERG = ("Шановні клієнти! За наказом НЕК Укренерго введені екстрені відключення електроенергії. Графіки "
-         "відключень при цьому не діють. Будь ласка, розумно споживайте електроенергію, якщо вона у вас "
-         "наразі є, щоб допомогти стабілізувати систему.")
-ACCID = ("Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. "
-         "Через аварію в мережі знеструмлені частково Солом'янський, Оболонський райони. Тут графіки не діють.")
-ATTACK = ("Шановні клієнти! Через масовану атаку без світла залишилася частина мешканців Печерського "
-          "району. В інших районах столиці діють екстрені відключення через пошкодження обладнання.")
-
-
-ATTACK2 = ("Шановні клієнти! Через атаку на енергообʼєкти в столиці зафіксовано аварійні відключення світла, "
-           "через це стабілізаційні графіки не діють. Енергетики вже працюють, щоб якомога швидше покращити "
-           "ситуацію і повернути світло.")
-
-
 class GroupFixTest(CheckerTest):
     K = "просп. Зразківський|7"
 
@@ -648,109 +627,31 @@ class PinTest(CheckerTest):
 
 
 
-SERVICE = ("Шановні клієнти! Ми проводимо технічні роботи, деякі сервіси тимчасово недоступні. "
-           "Повідомляйте про відсутність світла в чат-боті Viber або Telegram")
-
-
 class BannerTest(unittest.TestCase):
-    ADMIN = "42"  # як у секреті ADMIN_CHAT_ID
-    # спільне оточення з CheckerTest, але без його тестів
-    tearDown, add, run_at, texts = CheckerTest.tearDown, CheckerTest.add, CheckerTest.run_at, CheckerTest.texts
+    """Перевірка лише зберігає текст банера; розпізнає його воркер (tests/worker.test.mjs)."""
+    setUp, tearDown = CheckerTest.setUp, CheckerTest.tearDown
+    add, run_at = CheckerTest.add, CheckerTest.run_at
 
-    def setUp(self):
-        CheckerTest.setUp(self)
-        self.patches["ADMIN_ID"] = config.ADMIN_ID
-        patch("ADMIN_ID", self.ADMIN)
-        self.add(self.ADMIN)   # адмін — теж користувач (для «Зараз за графіком»)
+    def saved(self):
+        r = self.con.execute("SELECT value FROM meta WHERE key = 'banner'").fetchone()
+        return json.loads(r[0]) if r else None
+
+    def test_saved_only_when_changed(self):
         self.add(1)
-
-    def test_classify(self):
-        self.assertEqual(banner.classify_banner(NORMAL), "normal")
-        self.assertEqual(banner.classify_banner(NORMAL2), "normal")
-        self.assertEqual(banner.classify_banner(EMERG), "emergency")
-        self.assertEqual(banner.classify_banner(ATTACK), "emergency")
-        self.assertEqual(banner.classify_banner(ACCID), "accident")
-        self.assertEqual(banner.classify_banner("Шановні клієнти! Щось зовсім нове."), "unknown")
-        self.assertEqual(banner.classify_banner(SERVICE), "service")
-        self.assertEqual(banner.classify_banner(ATTACK2), "emergency")
-
-    def test_first_run_silent_then_emergency_and_back(self):
-        self.banner = NORMAL
         self.run_at(9, 0)
-        self.assertEqual([x for x in self.texts(self.ADMIN) if "🏠" not in x], [])  # перший запуск — лише запам'ятовує
-        self.banner = NORMAL2
-        self.assertEqual(self.run_at(9, 10), [])            # звичайний → звичайний
-        self.banner = EMERG
+        self.assertIsNone(self.saved())
+        self.banner = "Шановні клієнти!  \u200bГрафіки не діють."
+        self.assertEqual(self.run_at(9, 10), [])             # користувачам нічого
+        first = self.saved()
+        self.assertEqual(first["text"], "Шановні клієнти! Графіки не діють.")
         self.run_at(9, 20)
-        t = self.texts(self.ADMIN)
-        self.assertEqual(len(t), 1)
-        self.assertIn("🧪 Пробний режим", t[0])
-        self.assertIn("🚨 Екстрені відключення по Києву", t[0])
-        self.assertIn("ДТЕК: «За наказом НЕК Укренерго введені екстрені відключення електроенергії. "
-                      "Графіки відключень при цьому не діють.»", t[0])
-        self.assertEqual(self.texts(1), [])                 # користувачам нічого
-        self.assertEqual(self.run_at(9, 30), [])            # той самий банер — без повторів
-        self.banner = NORMAL
-        self.run_at(9, 40)
-        self.assertIn("✅ Графіки знову діють", self.texts(self.ADMIN)[0])
-        self.assertIn("Екстрені відключення скасовано. Зараз за графіком: 🟢 світло є до 13:00.",
-                      self.texts(self.ADMIN)[0])
-
-    def test_accident_and_end(self):
-        self.banner = NORMAL
-        self.run_at(14, 0)
-        self.banner = ACCID
-        self.run_at(14, 10)
-        self.assertIn("⚠️ Аварія в мережі — за даними сайту ДТЕК\n«Через аварію в мережі знеструмлені частково "
-                      "Солом'янський, Оболонський райони. Тут графіки не діють.»", self.texts(self.ADMIN)[0])
-        self.banner = NORMAL2
-        self.run_at(14, 20)
-        self.assertIn("✅ Аварію в мережі завершено — за даними сайту ДТЕК\n📅 Графіки знову діють в усіх районах",
-                      self.texts(self.ADMIN)[0])
-
-    def test_quote_cleanup(self):
-        t = ("Шановні клієнти! \u200bЗа наказом НЕК Укренерго сьогодні діють стабілізаційні відключення "
-             "електроенергії. Через аварію в мережі знеструмлений частково Деснянський район. Тут графіки не діють.")
-        self.assertEqual(banner.banner_quote(t),
-                         "Через аварію в мережі знеструмлений частково Деснянський район. Тут графіки не діють.")
-        self.assertEqual(banner.banner_quote(EMERG), "За наказом НЕК Укренерго введені екстрені відключення "
-                         "електроенергії. Графіки відключень при цьому не діють.")
-
-    def test_unknown_only_admin_mode_kept(self):
-        self.banner = EMERG
-        self.run_at(9, 0)
-        self.banner = "Шановні клієнти! Щось зовсім нове."
-        self.run_at(9, 10)
-        self.assertIn("не розпізнав тип", self.texts(self.ADMIN)[0])
-        self.assertNotIn("Пробний режим", self.texts(self.ADMIN)[0])
-        self.banner = NORMAL
-        self.run_at(9, 20)
-        self.assertIn("Екстрені відключення скасовано", self.texts(self.ADMIN)[0])  # режим екстрених зберігся
-
-    def test_site_maintenance_silent_mode_kept(self):
-        self.banner = NORMAL
-        self.run_at(9, 0)
-        self.banner = SERVICE
-        self.run_at(9, 10)
-        self.assertEqual(self.texts(self.ADMIN), [])
-        self.banner = NORMAL
-        self.run_at(9, 20)
-        self.assertEqual(self.texts(self.ADMIN), [])  # повернення до звичайного — без повідомлень
-        self.banner = EMERG
+        self.assertEqual(self.saved(), first)                # той самий текст — без запису
+        self.banner = None
         self.run_at(9, 30)
-        self.banner = SERVICE
+        self.assertEqual(self.saved(), first)                # банер не прочитано — попередній лишається
+        self.banner = "Шановні клієнти! Діють стабілізаційні відключення."
         self.run_at(9, 40)
-        self.assertEqual(self.texts(self.ADMIN), [])
-        self.banner = NORMAL
-        self.run_at(9, 50)
-        self.assertIn("Екстрені відключення скасовано", self.texts(self.ADMIN)[0])  # режим екстрених зберігся
-
-    def test_night_silent(self):
-        self.banner = NORMAL
-        self.run_at(2, 0)
-        self.banner = EMERG
-        self.run_at(2, 10)
-        self.assertTrue(self.sent[-1]["silent"])
+        self.assertIn("стабілізаційні", self.saved()["text"])
 
     def test_now_status(self):
         days = {DAY.date().isoformat(): TODAY}
@@ -759,38 +660,6 @@ class BannerTest(unittest.TestCase):
         days[(DAY + timedelta(days=1)).date().isoformat()] = ["no"] * 2 + ["yes"] * 22
         self.assertEqual(schedule.now_status(days, at(22, 10)), "🔴 світла немає до 02:00 завтра")
         self.assertEqual(schedule.now_status(days, at(19, 0)), "🟢 світло є до 22:00")
-
-    def test_reclassify_after_rule_change(self):
-        self.banner = NORMAL
-        self.run_at(9, 0)
-        self.banner = ATTACK2
-        # стан, який лишила стара версія правил: текст нерозпізнаний, режим звичайний, без поля cls
-        self.con.execute("UPDATE meta SET value = ? WHERE key = 'banner_mode'",
-                         (json.dumps({"mode": "normal", "text": ATTACK2}),))
-        self.con.commit()
-        self.run_at(9, 10)
-        self.assertIn("🚨", self.texts(self.ADMIN)[0])
-        self.assertEqual(self.run_at(9, 20), [])  # далі без повторів
-
-    def test_title_follows_dtek_wording(self):
-        self.assertEqual(banner.outage_kind(EMERG), "екстрені")
-        self.assertEqual(banner.outage_kind(ATTACK2), "аварійні")
-        self.assertEqual(banner.outage_kind(ATTACK), "екстрені")
-        self.banner = NORMAL
-        self.run_at(19, 0)
-        self.banner = ATTACK2
-        self.run_at(19, 10)
-        self.assertIn("🚨 Аварійні відключення по Києву", self.texts(self.ADMIN)[0])
-        self.banner = NORMAL
-        self.run_at(19, 20)
-        self.assertIn("Графіки знову діють\n\nАварійні відключення завершено. Зараз за графіком: 🟢 світло є до 22:00.",
-                      self.texts(self.ADMIN)[0])
-
-    def test_neutral_title(self):
-        t = banner.banner_messages("normal", "emergency", "Шановні клієнти! Графіки відключень сьогодні не діють.", None)
-        self.assertIn("🚨 Графіки відключень не діють", t[0][1])
-        end = banner.banner_messages("emergency", "normal", NORMAL, None, None)
-        self.assertEqual(plain(end[0][1]), "✅ Графіки знову діють")
 
 
 class EmergencyTest(unittest.TestCase):

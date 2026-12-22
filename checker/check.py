@@ -18,7 +18,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
-from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, ADMIN_ID, PAUSED, QUIET_UNTIL, log, anon
+from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, QUIET_UNTIL, log, anon
 from d1 import D1, ensure_writable
 from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets
@@ -314,9 +314,7 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
-        adm = next((x for x in users if str(x["chat_id"]) == ADMIN_ID and x["state"] == "active"), None)
-        adm_days = (updates.get(adm["chat_id"]) or adm)["last_days"] if adm else None
-        banner_watch(db, site.get("banner"), json.loads(adm_days) if adm_days else None, now, quiet)
+        banner_watch(db, site.get("banner"), now)
     except Exception as e:  # банер ніколи не має ламати основну перевірку
         log(f"Банер: помилка {type(e).__name__}: {e}")
 

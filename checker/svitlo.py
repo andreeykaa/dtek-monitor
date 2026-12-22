@@ -9,7 +9,7 @@ from config import KYIV, log
 def worker_report(db, now):
     """Рядки в журнал GitHub про роботу воркера (Світлобот, помилки Telegram) — щоб бачити причину без запитів у базу."""
     rows = {r["key"]: r["value"] for r in db.q(
-        "SELECT key, value FROM meta WHERE key IN ('svitlo_sources', 'tg_error', 'sv_queue') OR key LIKE 'svitlo_status:%'")}
+        "SELECT key, value FROM meta WHERE key IN ('svitlo_sources', 'tg_error', 'sv_queue', 'news') OR key LIKE 'svitlo_status:%'")}
     hm_ = lambda iso: datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(KYIV).strftime("%H:%M")
     age = lambda iso: (now - datetime.fromisoformat(iso.replace("Z", "+00:00"))).total_seconds() / 60
     for n, src in enumerate(json.loads(rows.get("svitlo_sources") or "[]"), 1):
@@ -38,6 +38,12 @@ def worker_report(db, now):
                 + (f", {sent_s}" if same else ", повідомлення по ньому не потрібне"))
         else:
             log(f"{tag}: не вдається прочитати канал ({st.get('fails')} раз поспіль): {st.get('reason')}")
+    news = json.loads(rows.get("news") or "{}")
+    for ch in ("dtek_ua", "VA_Kyiv"):
+        if ch in news:
+            n = news[ch]
+            log(f"Новини {ch}: " + (f"читання ок ({hm_(n['at'])}), останній допис №{n.get('id')}" if n.get("ok")
+                                    else f"не вдається прочитати ({n.get('fails')} раз поспіль, {hm_(n['at'])})"))
     q = json.loads(rows.get("sv_queue") or "[]")
     if q:
         log(f"Світлобот: у черзі на надсилання {len(q)} повідомлень")
