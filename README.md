@@ -54,6 +54,7 @@
 | `TELEGRAM_BOT_TOKEN` | токен бота від @BotFather |
 | `CLOUDFLARE_ACCOUNT_ID` | Account ID з Cloudflare |
 | `CLOUDFLARE_API_TOKEN` | API-токен Cloudflare: шаблон «Edit Cloudflare Workers» + дозвіл **Account → D1 → Edit** |
+| `CLOUDFLARE_D1_TOKEN` | *(бажано)* окремий токен для перевірки графіка лише з дозволом **Account → D1 → Edit**; без нього береться `CLOUDFLARE_API_TOKEN` |
 | `GH_DISPATCH_TOKEN` | **обов'язково** — через нього запускаються всі перевірки, див. нижче |
 | `ADMIN_CHAT_ID` | *(бажано)* ваш Telegram chat_id — бот попередить, якщо перевірки перестануть запускатися або за 7 днів до закінчення `GH_DISPATCH_TOKEN`; без нього не працюють команди адміна, Світлобот і маячок |
 | `HEALTHCHECK_URL` | *(бажано)* адреса «сторожа» healthchecks.io — див. нижче |

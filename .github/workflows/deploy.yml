@@ -18,16 +18,11 @@ jobs:
       run:
         working-directory: worker
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
-      ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
-      WRANGLER: npx --yes wrangler@4
+      WRANGLER: ./node_modules/.bin/wrangler   # версія — у worker/package-lock.json
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 22
 
@@ -35,7 +30,17 @@ jobs:
         working-directory: .
         run: node --test tests/worker.test.mjs
 
+      - name: Встановити wrangler
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # секрети — лише тим крокам, яким вони потрібні
       - name: Перевірка секретів
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           ok=1
           for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID TG_TOKEN; do
@@ -46,6 +51,9 @@ jobs:
           [ "$ok" = 1 ]
 
       - name: База даних D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database"
           AUTH="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
@@ -64,11 +72,17 @@ jobs:
               -d "$(jq -n --arg s "$STMT" '{sql:$s}')" "$API/$ID/query" | jq -e '.success' >/dev/null \
               || { echo "::error::Помилка створення таблиць"; exit 1; }
           done
-          echo "База готова: $ID"
+          echo "База готова"
 
       - name: Розгорнути Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          $WRANGLER deploy 2>&1 | tee deploy.log
+          # адресу воркера в публічний журнал не пишемо
+          hide() { sed -E 's/[a-zA-Z0-9.-]+\.workers\.dev/***/g' deploy.log; }
+          $WRANGLER deploy > deploy.log 2>&1 || { hide; exit 1; }
+          hide
           URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.workers\.dev' deploy.log | head -1)
           if [ -z "$URL" ]; then
             SUB=$(curl -fsS --retry 4 --retry-all-errors --retry-delay 3 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
@@ -76,10 +90,19 @@ jobs:
             [ -n "$SUB" ] && [ "$SUB" != "null" ] && URL="https://dtek-monitor.$SUB.workers.dev"
           fi
           [ -n "$URL" ] || { echo "::error::Не знайдено адресу Worker. Відкрийте Cloudflare → Workers & Pages і оберіть піддомен workers.dev"; exit 1; }
+          HOST=${URL#https://}
+          echo "::add-mask::$URL"
+          echo "::add-mask::$HOST"
           echo "WORKER_URL=$URL" >> "$GITHUB_ENV"
-          echo "Бот розгорнуто: $URL"
+          echo "Бот розгорнуто"
 
       - name: Секрети Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           WEBHOOK_SECRET=$(printf '%s' "$TG_TOKEN" | sha256sum | cut -c1-48)
           echo "::add-mask::$WEBHOOK_SECRET"
@@ -90,6 +113,9 @@ jobs:
           rm -f secrets.json
 
       - name: Підключити Telegram
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
         run: |
           TG="https://api.telegram.org/bot$TG_TOKEN"
           curl -fsS --retry 4 --retry-all-errors --retry-delay 3 "$TG/setWebhook" -H "Content-Type: application/json" -d "$(jq -n \
