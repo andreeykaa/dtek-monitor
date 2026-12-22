@@ -3,6 +3,7 @@
 import json
 
 from config import log
+from d1 import ensure_writable
 from telegram import main_keyboard, tg_send, send_all
 
 
@@ -30,6 +31,7 @@ def broadcast_only(db, users) -> None:
         return
     broadcast = json.loads(rows[0]["value"])
     active = broadcast_targets(broadcast, users)
+    ensure_writable(db)
     results = send_all({u["chat_id"]: [(broadcast["html"], main_keyboard(u["warn"] == 1))] for u in active})
     for cid, st in results.items():
         if st == "blocked":

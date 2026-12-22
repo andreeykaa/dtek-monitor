@@ -19,7 +19,7 @@ import urllib.request
 from datetime import datetime, timedelta
 
 from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, ADMIN_ID, PAUSED, QUIET_UNTIL, log, anon
-from d1 import D1
+from d1 import D1, ensure_writable
 from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets
 from schedule import days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
@@ -270,6 +270,8 @@ def main() -> int:
         outbox.setdefault(cid, []).append((broadcast["html"], kbs[cid]))
 
     # ---------- розсилка (паралельно) і одне пакетне оновлення бази
+    if outbox or pin_jobs:
+        ensure_writable(db)
     results = send_all(outbox)
     if broadcast:
         broadcast_done(db, broadcast, bc_ids, results)

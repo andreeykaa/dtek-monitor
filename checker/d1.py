@@ -38,3 +38,10 @@ class D1:
         if not res.get("success"):
             raise RuntimeError(f"D1: {res.get('errors')}")
         return res["result"][0].get("results", [])
+
+
+def ensure_writable(db):
+    """Пробний запис перед розсилкою: якщо база не приймає змін, краще не надсилати нічого,
+    ніж повторювати те саме щоперевірки."""
+    db.q("INSERT INTO meta (key, value) VALUES ('write_probe', CURRENT_TIMESTAMP) "
+         "ON CONFLICT(key) DO UPDATE SET value = excluded.value")

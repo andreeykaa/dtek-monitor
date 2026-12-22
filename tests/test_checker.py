@@ -135,6 +135,45 @@ class CheckerTest(unittest.TestCase):
     def texts(self, cid=None):
         return [m["text"] for m in self.sent if cid is None or m["cid"] == cid]
 
+    # ---------------------------------------------------------------- безпека
+
+    def test_no_sending_when_db_rejects_writes(self):
+        """База не приймає змін — не надсилаємо нічого, інакше те саме приходило б щоперевірки."""
+        self.add(1, days=["yes"] * 24)  # графік змінився — було б повідомлення
+        real = d1.D1
+
+        class ReadOnly(real):
+            def q(self, sql, *p):
+                if not sql.lstrip().upper().startswith("SELECT"):
+                    raise RuntimeError("D1: limit")
+                return super().q(sql, *p)
+
+        patch("D1", ReadOnly)
+        # список вулиць уже збігається — перший запис робить саме пробна перевірка
+        patch_sync, check.sync_streets = check.sync_streets, lambda *a: None
+        try:
+            for paused in (False, True):
+                check.PAUSED = paused
+                if paused:
+                    self.con.execute("INSERT INTO meta VALUES ('broadcast', ?)", (json.dumps({"html": "x", "admin": 42}),))
+                    self.con.commit()
+                with self.assertRaises(RuntimeError):
+                    self.run_at(9, 0)
+                self.assertEqual(self.sent, [])
+        finally:
+            check.PAUSED, check.sync_streets = False, patch_sync
+
+    def test_header_escapes_group_from_site(self):
+        self.assertNotIn("<x>", schedule.header_html("Змінилась група (<x> → 1)", "s", "1", ""))
+        self.assertIn("З'явився", schedule.header_html("З'явився графік", "s", "1", ""))
+
+    def test_browser_env_has_no_secrets(self):
+        env = config.public_env()
+        self.assertFalse(set(config.SECRET_ENV) & set(env))
+        self.assertIn("PATH", env)
+        used = set(re.findall(r"^ +([A-Z_]+): \$\{\{.*secrets\.", (ROOT / ".github/workflows/check.yml").read_text(), re.M))
+        self.assertEqual(used, set(config.SECRET_ENV))  # новий секрет у check.yml — додати в SECRET_ENV
+
     # ---------------------------------------------------------------- адреси
 
     def test_confirm_address_and_offer(self):

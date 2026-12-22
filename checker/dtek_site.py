@@ -2,7 +2,7 @@
 
 import json
 
-from config import URL, log
+from config import URL, log, public_env
 
 FETCH_JS = r"""
 async ({streets}) => {
@@ -70,12 +70,13 @@ def fetch_site(streets):
         # Спершу Google Chrome, уже встановлений на серверах GitHub (нічого не треба завантажувати),
         # інакше — Chromium від Playwright (якщо його встановив запасний крок у check.yml)
         browser = None
-        for kw in ({"channel": "chrome"}, {"channel": "chromium"}, {}):
+        # спершу з пісочницею; якщо сервер її не дозволяє — без неї, аби перевірка працювала
+        for kw in ({"channel": "chrome", "chromium_sandbox": True}, {"channel": "chrome"}, {"channel": "chromium"}, {}):
             try:
-                browser = p.chromium.launch(headless=True, **kw)
+                browser = p.chromium.launch(headless=True, env=public_env(), **kw)
                 break
             except Exception as e:
-                log(f"Браузер {kw.get('channel', 'типовий')} недоступний: {type(e).__name__}")
+                log(f"Браузер {kw.get('channel', 'типовий')} {'(з пісочницею) ' if kw.get('chromium_sandbox') else ''}недоступний: {type(e).__name__}")
         if browser is None:
             raise RuntimeError("не вдалося запустити жоден браузер")
         ua = (f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

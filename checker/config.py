@@ -23,6 +23,14 @@ def anon(chat_id) -> str:
     return "user-" + hashlib.sha256(f"{TG_TOKEN}:{chat_id}".encode()).hexdigest()[:6]
 
 
+SECRET_ENV = ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "TELEGRAM_BOT_TOKEN", "HEALTHCHECK_URL", "ADMIN_CHAT_ID")
+
+
+def public_env() -> dict:
+    """Середовище без секретів — для браузера, який відкриває чужий сайт."""
+    return {k: v for k, v in os.environ.items() if k not in SECRET_ENV}
+
+
 def log(msg: str) -> None:
     print(f"[{datetime.now(KYIV):%H:%M:%S}] {msg}", flush=True)
 

@@ -186,7 +186,7 @@ def day_html(d_iso, label, hours, tag="", old=None):
 
 def header_html(title, street, house, group):
     grp = f" · група {html.escape(group_name(group))}" if group else ""
-    return f"⚡ <b>{title}</b>\n📍 {html.escape(f'{street}, {house}')}{grp}"
+    return f"⚡ <b>{html.escape(title, quote=False)}</b>\n📍 {html.escape(f'{street}, {house}')}{grp}"
 
 
 def footer_html(update):
