@@ -117,6 +117,18 @@ jobs:
             -d '{"description":"⚡ Графік відключень світла за вашою адресою в Києві — з повідомленнями про кожну зміну.\n\n📡 Дані беру напряму з офіційного сайту ДТЕК Київські електромережі. Щойно графік зміниться чи з'"'"'явиться на завтра — одразу напишу.\n\nℹ️ Це незалежний бот, а не офіційний бот ДТЕК. Працює лише для міста Києва.\n\nНатисніть «Почати», щоб вказати адресу."}' >/dev/null
           echo "Telegram підключено ✅"
 
+      - name: Разове видалення таблиць outage_*
+        continue-on-error: true
+        run: |
+          API="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database"
+          ID=$(grep -oP 'database_id = "\K[^"]+' wrangler.toml)
+          q() { curl -fsS -X POST -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+            -d "$(jq -n --arg s "$1" '{sql:$s}')" "$API/$ID/query" | jq -ce 'select(.success) | .result[0].results'; }
+          echo "Рядків: $(q "SELECT (SELECT count(*) FROM outage_state) AS state, (SELECT count(*) FROM outage_log) AS log")"
+          q "DROP TABLE IF EXISTS outage_state" >/dev/null
+          q "DROP TABLE IF EXISTS outage_log" >/dev/null
+          echo "Таблиці: $(q "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('users', 'streets', 'meta', 'outage_state', 'outage_log')")"
+
       - name: Перша перевірка
         run: gh workflow run check.yml -R "$GITHUB_REPOSITORY" -f reason=deploy || true
         env:
