@@ -106,7 +106,7 @@ export async function onSourceCallback(env, chatId, data) {
     const draft = JSON.parse(raw);
     if (id === "same") return addSource(env, chatId, { ...draft, kind: "same" });
     await setMeta(env, `adminwait:${chatId}`, JSON.stringify({ kind: "sv_label", draft }));
-    return send(env, chatId, "Надішліть адресу будинку, де стоїть Світлобот, так, як її бачитимуть мешканці. Наприклад: <code>вул. Голосіївська, 4</code>");
+    return send(env, chatId, "Надішліть адресу будинку, де стоїть Світлобот, так, як її бачитимуть мешканці. Наприклад: <code>вул. Садова, 4</code>");
   }
   if (id === "-") return send(env, chatId, "Скасовано.");
   const sources = await getSources(env);

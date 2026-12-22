@@ -28,7 +28,7 @@ export function searchStreets(streets, query, limit = MAX_MATCHES) {
   for (const s of streets) {
     const n = s.norm ?? norm(s.name);
     if (!words.every((w) => n.includes(w))) continue;
-    const exactRaw = s.name.toLowerCase().replace(/\s+/g, " ") === raw; // «просп. Голосіївський» повністю
+    const exactRaw = s.name.toLowerCase().replace(/\s+/g, " ") === raw; // «просп. Перемоги» повністю
     const rank = exactRaw ? -1 : n === q ? 0 : n.startsWith(q) ? 1 : (" " + n).includes(" " + q) ? 2 : 3;
     found.push({ ...s, rank, len: n.length });
   }
@@ -64,7 +64,7 @@ export async function chooseStreet(env, chatId, street) {
   );
 }
 
-// «Голосіївський 7», «просп. Голосіївський, 7а», «Хрещатик буд. 5/2» -> {street, house}
+// «Хрещатик 7», «вул. Садова, 7а», «Хрещатик буд. 5/2» -> {street, house}
 export function splitHouse(text) {
   const m = String(text)
     .trim()
@@ -123,7 +123,7 @@ export async function onStreetText(env, chatId, text) {
     return send(
       env,
       chatId,
-      `😕 Не знайшов вулицю «${esc(text)}» у списку ДТЕК.\n\nСпробуйте ввести коротше — лише ключове слово (напр. <i>Голосіївський</i>), або іншу назву вулиці (стару чи нову).`
+      `😕 Не знайшов вулицю «${esc(text)}» у списку ДТЕК.\n\nСпробуйте ввести коротше — лише ключове слово (напр. <i>Хрещатик</i>), або іншу назву вулиці (стару чи нову).`
     );
   }
   const more = total > items.length ? `\n\nЗнайдено ${total} варіантів — якщо вашої немає, уточніть назву.` : "";
