@@ -28,7 +28,7 @@ from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
 from svitlo import worker_report, SVITLO_MUTE_KB, svitlo_target, svitlo_fact
-from emergency import emergency_and_broadcast, broadcast_text
+from emergency import state_from_db, broadcast_text
 from group_fix import group_fixes, group_fix_after
 from pin import pin_eligible, pin_all
 
@@ -165,7 +165,7 @@ def main() -> int:
     else:
         log("⚠️ Список вулиць на сторінці не знайдено")
 
-    emergency, bc_raw = emergency_and_broadcast(db)
+    emergency, bc_raw, banner_raw = state_from_db(db)
     if emergency:
         log("Аварійний режим: графіки не діють — попередження вимкнено")
 
@@ -314,7 +314,7 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
-        banner_watch(db, site.get("banner"), now)
+        banner_watch(db, site.get("banner"), banner_raw, now)
     except Exception as e:  # банер ніколи не має ламати основну перевірку
         log(f"Банер: помилка {type(e).__name__}: {e}")
 

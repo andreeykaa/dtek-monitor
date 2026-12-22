@@ -7,10 +7,10 @@ from schedule import now_status
 EMERGENCY_MARK = "🚨 <b>Графіки тимчасово не діють</b>"  # перший рядок закріпленого графіка
 
 
-def emergency_and_broadcast(db):
-    """-> (чи ввімкнено режим, розсилка в черзі як є або None) — одним запитом, щоб вони не розходилися."""
-    m = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key IN ('emergency', 'broadcast')")}
-    return "emergency" in m, m.get("broadcast")
+def state_from_db(db):
+    """-> (чи ввімкнено режим, розсилка в черзі, збережений банер) — одним запитом; два останні як є або None."""
+    m = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key IN ('emergency', 'broadcast', 'banner')")}
+    return "emergency" in m, m.get("broadcast"), m.get("banner")
 
 
 def broadcast_text(broadcast, last_days, now) -> str:
