@@ -4,8 +4,10 @@ import { ASK_STREET } from "./ui.js";
 import { esc, send } from "./telegram.js";
 import { setUser, setMeta, getMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
+import { allowAddressRun } from "./limits.js";
 
 const MAX_MATCHES = 8;
+const STREET_MAX = 100; // довших назв немає; пошук по довгому тексту марно витрачає час воркера
 
 export function norm(s) {
   return String(s ?? "")
@@ -93,6 +95,7 @@ async function countNotFound(env) {
 }
 
 export async function onStreetText(env, chatId, text) {
+  text = [...text].slice(0, STREET_MAX).join("").trim();
   const streets = await loadStreets(env);
   // спершу шукаємо як є (бувають вулиці з цифрами: «8 Березня»),
   // не знайшли — пробуємо відокремити номер будинку в кінці
@@ -142,7 +145,7 @@ export async function onHouseText(env, chatId, user, text) {
 
 export async function submitHouse(env, chatId, street, house) {
   await setUser(env, chatId, { state: "pending", street, house });
-  const fast = await triggerCheck(env, "address");
+  const fast = (await allowAddressRun(env, chatId)) && (await triggerCheck(env, "address"));
   await send(
     env,
     chatId,

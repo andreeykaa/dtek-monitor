@@ -14,6 +14,7 @@ import { whenLight, fmtLeft, kyivNow, scheduleAt, kyivMs, schedOffAt } from "../
 import { parseSvitlo, svitloText, factText } from "../worker/src/svitlo-text.js";
 import { SVITLO_CRON } from "../worker/src/svitlo.js";
 import { beaconStep, beaconAskText } from "../worker/src/beacon.js";
+import { resetFlood } from "../worker/src/limits.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
 const ADMIN = 42;
@@ -50,6 +51,7 @@ const env = () => ({
 });
 
 beforeEach(() => {
+  resetFlood();
   db = new DatabaseSync(":memory:");
   db.exec(SCHEMA);
   for (const n of ["просп. Зразківський", "вул. Зразківська", "вул. Хрещатик", "вул. 8 Березня"]) {
@@ -143,6 +145,104 @@ describe("пошук вулиць і розбір адреси", () => {
     assert.equal(parseGhDate("2026-12-13 14:15:00 UTC").toISOString(), "2026-12-13T14:15:00.000Z");
     assert.equal(parseGhDate("сміття"), null);
     assert.equal(groupLabel("GPV33.1"), "33");
+  });
+});
+
+describe("обмеження й приватність", () => {
+  const metaKeys = () => db.prepare("SELECT key FROM meta").all().map((r) => r.key);
+
+  test("без секрету вебхука запити не приймаються, навіть із порожнім заголовком", async () => {
+    for (const secret of [undefined, ""]) {
+      const r = await worker.fetch(
+        new Request("https://x/telegram", { method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": "" }, body: "{}" }),
+        { ...env(), WEBHOOK_SECRET: secret },
+        { waitUntil() {} }
+      );
+      assert.equal(r.status, 403);
+    }
+  });
+  test("потік повідомлень: після 20 за хвилину мовчимо, адміна й інших це не стосується", async () => {
+    for (let i = 0; i < 30; i++) await msg(1, "/help");
+    assert.equal(sent.length, 20);
+    await msg(2, "/help");
+    assert.equal(sent.length, 21);
+    for (let i = 0; i < 30; i++) await msg(ADMIN, "/help");
+    assert.equal(sent.length, 51);
+  });
+  test("позачергова перевірка: не більше 3 на людину за 10 хв, адреса все одно зберігається", async () => {
+    for (let i = 1; i <= 5; i++) {
+      resetFlood();
+      await msg(1, "/address");
+      await msg(1, `Хрещатик ${i}`);
+      await tap(1, "st:3");
+    }
+    assert.equal(dispatched.length, 3);
+    assert.equal(user(1).state, "pending");
+    assert.equal(user(1).house, "5");
+    assert.match(last().text, /до 10 хвилин/);
+    await msg(2, "/address");
+    await msg(2, "Хрещатик 1");
+    await tap(2, "st:3");
+    assert.equal(dispatched.length, 4);
+  });
+  test("позачергова перевірка: спільна межа 20 за 10 хв", async () => {
+    db.prepare("INSERT INTO meta VALUES ('runs', ?)").run(JSON.stringify(Array(20).fill(Date.now())));
+    await msg(1, "/address");
+    await msg(1, "Хрещатик 1");
+    await tap(1, "st:3");
+    assert.equal(dispatched.length, 0);
+    assert.equal(user(1).state, "pending");
+  });
+  test("одночасні відгуки не обходять паузу", async () => {
+    addActive(1);
+    await Promise.all(Array.from({ length: 10 }, () => msg(1, "/feedback привіт")));
+    assert.equal(sent.filter((m) => String(m.chat_id) === String(ADMIN)).length, 1);
+  });
+  test("відгук не дійшов — паузи немає, можна повторити", async () => {
+    addActive(1);
+    const real = globalThis.fetch;
+    globalThis.fetch = async (url, init) =>
+      String(JSON.parse(init.body).chat_id) === String(ADMIN) ? Response.json({ ok: false, error_code: 400 }, { status: 400 }) : real(url, init);
+    await msg(1, "/feedback раз");
+    assert.match(last().text, /Не вдалося передати/);
+    globalThis.fetch = real;
+    await msg(1, "/feedback два");
+    assert.match(last().text, /передано/);
+  });
+  test("/delete працює і для того, хто лише написав відгук", async () => {
+    await msg(1, "/feedback привіт");
+    await msg(1, "/delete");
+    assert.match(last().text, /Видалити всі ваші дані/);
+    await tap(1, "del:yes");
+    assert.deepEqual(metaKeys(), []);
+    await msg(1, "/delete");
+    assert.match(last().text, /нічого не збережено/);
+  });
+  test("після видалення стара кнопка Світлобота нічого не зберігає", async () => {
+    await tap(1, "sv:mute");
+    assert.deepEqual(metaKeys(), []);
+  });
+  test("дуже довга назва вулиці обрізається", async () => {
+    await msg(1, "/start");
+    await msg(1, "😀".repeat(2000));
+    assert.match(last().text, /Не знайшов вулицю/);
+    assert.ok(last().text.length < 600);
+    assert.ok(last().text.isWellFormed());
+  });
+  test("мережева помилка зберігається без адреси запиту", async () => {
+    const realTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = (f) => realTimeout(f, 0);
+    globalThis.fetch = async (url) => {
+      throw new TypeError(`cannot load ${url}`);
+    };
+    try {
+      await msg(1, "/help");
+    } finally {
+      globalThis.setTimeout = realTimeout;
+    }
+    const e = db.prepare("SELECT value FROM meta WHERE key = 'tg_error'").get().value;
+    assert.match(e, /TypeError/);
+    assert.doesNotMatch(e, /api\.telegram|botT/);
   });
 });
 
@@ -1134,7 +1234,7 @@ describe("маячок у будинку: логіка", () => {
     assert.equal(schedOffAt(null, T), false);
   });
   test("тексти запитань", () => {
-    const src = { id: "svitlobot_Zrazkivska4" };
+    const src = { id: "svitlobot_Zrazkivska4", label: "вул. Зразківська, 4" };
     const t = "2026-12-22T12:05:00Z";
     assert.equal(beaconAskText("off", t, src), "⚡ <b>У вас немає світла з 14:05, а на Зразківській, 4 є</b>\nСвітла немає в усьому будинку?");
     assert.equal(beaconAskText("on", t, src), "⚡ <b>На Зразківській, 4 світло є з 14:05, а у вас ще немає</b>\nУ будинку вже є світло?");
@@ -1210,6 +1310,10 @@ describe("маячок у будинку: пробний режим", () => {
     await tap(ADMIN, "bm:away"); // без прив'язки нічого не робить
     assert.equal(meta("beacon_cfg"), null);
 
+    await tap(ADMIN, "bm:home"); // будинок — адреса адміна в боті; без неї маячок не прив'язуємо
+    assert.equal(meta("beacon_cfg"), null);
+    assert.match(sent.at(-1).text, /Спершу вкажіть адресу/);
+    addActive(ADMIN);
     await tap(ADMIN, "bm:home");
     assert.deepEqual(meta("beacon_cfg"), { target: TARGET, mode: "home" });
     assert.match(sent.at(-1).text, /^🏠 <b>Режим «Я вдома»<\/b>\nМаячок увімкнено\./);

@@ -28,14 +28,17 @@ export async function getMeta(env, key) {
 
 // Усе, що прив'язано до користувача в meta (<ключ>:<chat_id>). Новий такий ключ — додати сюди, щоб /delete його стирав.
 const USER_META = [
-  "pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fbwait", "fblast", "pick", "adminwait", "svdraft",
+  "pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fbwait", "fblast", "pick", "adminwait", "svdraft", "runs",
 ];
 
+const USER_META_WHERE = `WHERE key IN (${USER_META.map(() => "?").join(", ")}) OR (key LIKE 'fbmsg:%' AND value = ?)`;
+const userMetaArgs = (id) => [...USER_META.map((k) => `${k}:${id}`), String(id)];
+
+// Чи є щось про людину, яка не реєструвалась (наприклад, лише написала відгук)
+export const hasUserMeta = async (env, id) =>
+  !!(await env.DB.prepare(`SELECT 1 AS x FROM meta ${USER_META_WHERE} LIMIT 1`).bind(...userMetaArgs(id)).first());
+
 export async function deleteUser(env, id) {
-  await env.DB.prepare(
-    `DELETE FROM meta WHERE key IN (${USER_META.map(() => "?").join(", ")}) OR (key LIKE 'fbmsg:%' AND value = ?)`
-  )
-    .bind(...USER_META.map((k) => `${k}:${id}`), String(id))
-    .run();
+  await env.DB.prepare(`DELETE FROM meta ${USER_META_WHERE}`).bind(...userMetaArgs(id)).run();
   await env.DB.prepare("DELETE FROM users WHERE chat_id = ?").bind(id).run();
 }

@@ -5,6 +5,8 @@ import { onSchedule } from "./github.js";
 import { SVITLO_CRON, onSvitlo } from "./svitlo.js";
 import { BEACON_PATH, onBeaconSignal, onBeacon } from "./beacon.js";
 import { onMessage, onCallback } from "./router.js";
+import { isFlood } from "./limits.js";
+import { isAdmin } from "./telegram.js";
 
 export default {
   async scheduled(event, env, ctx) {
@@ -23,10 +25,12 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/telegram") {
-      if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+      if (!env.WEBHOOK_SECRET || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
         return new Response("forbidden", { status: 403 });
       }
       const update = await request.json();
+      const chatId = (update.message || update.callback_query?.message)?.chat?.id;
+      if (chatId && !isAdmin(env, chatId) && isFlood(chatId)) return new Response("ok");
       const job = update.message
         ? onMessage(env, update.message, url.origin)
         : update.callback_query

@@ -47,14 +47,23 @@ export async function setWarn(env, chatId, user, on) {
 }
 
 const FEEDBACK_MAX = 2000;
+const FEEDBACK_GAP = 30_000;
+
+// Пауза між відгуками. Одним запитом і до надсилання — щоб одночасні повідомлення її не обходили
+const claimFeedback = async (env, chatId, now = Date.now()) =>
+  !!(await env.DB.prepare(
+    "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value " +
+      "WHERE CAST(meta.value AS INTEGER) <= ?3 RETURNING key"
+  )
+    .bind(`fblast:${chatId}`, String(now), now - FEEDBACK_GAP)
+    .first());
 
 export async function sendFeedback(env, chatId, user, body) {
   if (!env.ADMIN_CHAT_ID) return send(env, chatId, "Наразі відгуки недоступні.");
   if (body.length > FEEDBACK_MAX) {
     return send(env, chatId, `Задовге повідомлення: ${body.length} символів (максимум ${FEEDBACK_MAX}).`);
   }
-  const last = Number(await getMeta(env, `fblast:${chatId}`)) || 0;
-  if (Date.now() - last < 30_000) return send(env, chatId, "Зачекайте трохи перед наступним повідомленням 🙏");
+  if (!(await claimFeedback(env, chatId))) return send(env, chatId, "Зачекайте трохи перед наступним повідомленням 🙏");
   const addr = user?.street ? `📍 ${esc(user.street)}${user.house ? ", " + esc(user.house) : ""}` : "📍 адреса не вказана";
   const grp = user?.grp ? ` · група ${esc(groupLabel(user.grp))}` : "";
   const res = await send(
@@ -62,9 +71,11 @@ export async function sendFeedback(env, chatId, user, body) {
     env.ADMIN_CHAT_ID,
     `💬 <b>Відгук</b>\n${addr}${grp}\n\n${esc(body)}\n\n<i>Щоб відповісти — зробіть Reply на це повідомлення.</i>`
   );
-  if (!res?.ok) return send(env, chatId, "Не вдалося передати повідомлення, спробуйте пізніше.");
+  if (!res?.ok) {
+    await setMeta(env, `fblast:${chatId}`, null);
+    return send(env, chatId, "Не вдалося передати повідомлення, спробуйте пізніше.");
+  }
   await setMeta(env, `fbmsg:${res.result.message_id}`, String(chatId));
-  await setMeta(env, `fblast:${chatId}`, String(Date.now()));
   return send(env, chatId, "✅ Дякую! Ваше повідомлення передано.");
 }
 

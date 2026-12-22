@@ -34,7 +34,7 @@ export async function tg(env, method, body) {
     } catch (e) {
       status = 0;
       data = {};
-      note = `мережа: ${String(e).slice(0, 120)}`;
+      note = `мережа: ${e?.name || "помилка"}`; // текст помилки може містити адресу запиту з токеном
     }
     if (data.ok) return data;
     const retryable = status === 0 || status === 429 || status >= 500 || !("ok" in data);

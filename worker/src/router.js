@@ -2,7 +2,7 @@
 
 import { BTN_SCHEDULE, BTN_ADDRESS, BTN_WARN_ON, BTN_WARN_OFF, BTN_NOW, kbFor, WELCOME, HELP, addrText } from "./ui.js";
 import { esc, tg, send, isAdmin } from "./telegram.js";
-import { getUser, setUser, setMeta, getMeta, deleteUser } from "./db.js";
+import { getUser, setUser, setMeta, getMeta, deleteUser, hasUserMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
 import { askStreet, chooseStreet, takeHint, onStreetText, onHouseText, submitHouse } from "./address.js";
 import { showNow, showStatus, setWarn, sendFeedback, onAdminReply } from "./user.js";
@@ -133,7 +133,7 @@ export async function onMessage(env, msg, origin) {
     );
   }
   if (cmd === "/delete") {
-    if (!user) return send(env, chatId, "Про вас нічого не збережено.");
+    if (!user && !(await hasUserMeta(env, chatId))) return send(env, chatId, "Про вас нічого не збережено.");
     return send(
       env,
       chatId,
@@ -225,7 +225,7 @@ export async function onCallback(env, cb) {
   }
   if (data === "sv:mute") {
     await clearButtons();
-    await setMeta(env, `svitlo_mute:${chatId}`, "1");
+    if (await getUser(env, chatId)) await setMeta(env, `svitlo_mute:${chatId}`, "1"); // після /delete нічого не зберігаємо
     return send(env, chatId, "🔕 Добре, повідомлення Світлобота більше не надходитимуть. Повернути — /svitlo");
   }
 

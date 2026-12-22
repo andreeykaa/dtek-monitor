@@ -12,7 +12,7 @@
 
 import { addrText } from "./ui.js";
 import { esc, send } from "./telegram.js";
-import { setMeta, getMeta } from "./db.js";
+import { setMeta, getMeta, getUser } from "./db.js";
 import { kyivNow, fmtLeft, scheduleAt, kyivTime, MIN, kyivMs, schedOffAt } from "./schedule.js";
 import { svitloText } from "./svitlo-text.js";
 import { SVITLO_FRESH_MIN, getSources, sourceFor } from "./svitlo.js";
@@ -139,17 +139,20 @@ export function beaconStep(st, { now, mode, sig, sv, schedOff, ans }) {
   return none(sv && !sv.on ? { ask: null } : {});
 }
 
-const AT_SOURCE = { svitlobot_Zrazkivska4: "на Зразківській, 4" };
+// «вул. Садова, 4» лишаємо загальним «на сусідньому будинку», «вул. …ська, 4» -> «на …ській, 4»
+const atSource = (src) => {
+  const m = String(src?.label || "").match(/^вул\. (\S+ськ)а, (\S+)$/);
+  return m ? `на ${m[1]}ій, ${m[2]}` : "на сусідньому будинку";
+};
 
 export function beaconAskText(kind, since, src) {
-  const at = AT_SOURCE[src?.id] || "на сусідньому будинку";
+  const at = atSource(src);
   const time = kyivTime(since);
   return kind === "off"
     ? `⚡ <b>У вас немає світла з ${time}, а ${at} є</b>\nСвітла немає в усьому будинку?`
     : `⚡ <b>${at[0].toUpperCase()}${at.slice(1)} світло є з ${time}, а у вас ще немає</b>\nУ будинку вже є світло?`;
 }
 
-const BEACON_HOME = { street: "просп. Зразківський", house: "7" }; // будинок, до якого маячок прив'язує «Я вдома»
 const BEACON_TRIAL = "🧪 Пробний режим: повідомлення маячка бачите лише ви";
 const BEACON_MODE = { home: "🏠 Я вдома", away: "🧳 Я поїхав" };
 
@@ -173,11 +176,16 @@ export async function onBeaconCmd(env, chatId) {
 
 export async function setBeaconMode(env, chatId, mode) {
   const cfg = JSON.parse((await getMeta(env, "beacon_cfg")) || "null");
+  let target = cfg?.target;
   if (!cfg) {
     if (mode !== "home") return; // тестовий маячок прив'язує лише «Я вдома»
+    // будинок — адреса адміна в боті (у коді її не тримаємо: репозиторій публічний)
+    const me = await getUser(env, chatId);
+    if (me?.state !== "active" || !me.street || !me.house) return send(env, chatId, "Спершу вкажіть адресу — /address");
+    target = { street: me.street, house: me.house };
     await setMeta(env, "beacon_house", null);
   }
-  await setMeta(env, "beacon_cfg", JSON.stringify({ target: cfg?.target || BEACON_HOME, mode }));
+  await setMeta(env, "beacon_cfg", JSON.stringify({ target, mode }));
   const text =
     mode === "home"
       ? "Маячок увімкнено. Телефон має бути в розетці й підключений до Wi-Fi."
