@@ -980,6 +980,20 @@ describe("маячок", () => {
     assert.match(sent[1].text, /знову на зв'язку \(перерва 40 хв\)/);
   });
 
+  test("без зарядки телефон спить — «мовчить» лише через 3 год", async () => {
+    await create();
+    await signal("off");
+    await tick();
+    pass(179);
+    await tick();
+    assert.equal(sent.length, 0);
+    pass(1);
+    await tick();
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /мовчить уже 3 год\. Останній сигнал о \d\d:\d\d: світла не було\./);
+  });
+
   test("Telegram не прийняв — повторюємо на наступному запуску", async () => {
     await create();
     await signal("on");
@@ -1095,6 +1109,13 @@ describe("маячок у будинку: логіка", () => {
     // маячок сказав «зникло» і замовк, а Світлобот ще показує давнє «є» — тиша
     const q = play({ on: false, since: at(0), local: null, ask: null }, 1, 100, () => ({ sig: off(0), at: 1, sv: ON }));
     assert.deepEqual(q.brief, []);
+  });
+  test("телефон спить без зарядки — світло за Світлоботом є: питаємо, а не пишемо самі", () => {
+    const st = { on: false, since: at(0), local: null, ask: null };
+    const w = (m) => ({ sig: off(0), at: 1, sv: m < 60 ? off(1) : { on: true, since: 58 } });
+    assert.deepEqual(play(st, 1, 170, w).brief, ["70:ask-on@58"]);
+    // після 3 год тиші — вже за Світлоботом
+    assert.deepEqual(play(st, 1, 200, w).brief, ["70:ask-on@58", "181:on@58"]);
   });
   test("поїхав — тиша; повернувся — стан узято зі Світлобота", () => {
     const { brief } = play(START, 0, 200, (m) => ({

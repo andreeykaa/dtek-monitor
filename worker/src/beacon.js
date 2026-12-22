@@ -17,7 +17,9 @@ import { kyivNow, fmtLeft, scheduleAt, kyivTime, MIN, kyivMs, schedOffAt } from 
 import { svitloText } from "./svitlo-text.js";
 import { SVITLO_FRESH_MIN, getSources, sourceFor } from "./svitlo.js";
 
-const BEACON_SILENT_MIN = 15; // скільки хвилин без сигналів — «маячок мовчить»
+// Скільки хвилин без сигналів — «маячок мовчить». Без зарядки Android присипляє телефон і пульс рідшає (бачили перерву 25 хв),
+// але підключення зарядки телефон ловить одразу, тож тоді чекаємо довго.
+const silentMin = (sig) => (sig.on ? 15 : 180);
 export const BEACON_PATH = /^\/beacon\/([0-9a-f]{48})\/(on|off)$/;
 
 export async function onBeaconAdd(env, chatId, origin) {
@@ -81,7 +83,7 @@ export async function onBeacon(env) {
     st.since = sig.since;
   }
   const quiet = minsBetween(sig.at, new Date().toISOString());
-  if (!st.silent && quiet >= BEACON_SILENT_MIN) {
+  if (!st.silent && quiet >= silentMin(sig)) {
     const was = sig.on ? "світло було" : "світла не було";
     const text = `⚠️ Маячок (тестовий) мовчить уже ${fmtLeft(quiet)}. Останній сигнал о ${kyivTime(sig.at)}: ${was}. Перевірте телефон і Wi-Fi.`;
     if (await say(text)) st.silent = sig.at;
@@ -106,7 +108,7 @@ export function beaconStep(st, { now, mode, sig, sv, schedOff, ans }) {
   const svNews = sv && sv.on !== st.on && sv.since > st.since;
 
   if (mode === "away") return sv ? { st: { on: sv.on, since: sv.since, local: null, ask: null }, act: null } : none({ ask: null });
-  if (now - sig.at >= BEACON_SILENT_MIN * MIN) return svNews ? say(sv.on, sv.since, "sv") : none({ ask: null });
+  if (now - sig.at >= silentMin(sig) * MIN) return svNews ? say(sv.on, sv.since, "sv") : none({ ask: null });
 
   // запитання ставимо один раз; відповідь беремо лише на поточне
   const ask = (kind, since, onYes, onNo) => {
@@ -215,7 +217,7 @@ async function onBeaconHouse(env, row) {
   if (mode === "away") quiet = null;
   else if (quiet && sig.at !== quiet) {
     if (await say(`✅ Маячок (${esc(addrText(target))}) знову на зв'язку (перерва ${fmtLeft(minsBetween(quiet, sig.at))}).`)) quiet = null;
-  } else if (!quiet && now - sig.at >= BEACON_SILENT_MIN * MIN) {
+  } else if (!quiet && now - sig.at >= silentMin(sig) * MIN) {
     const text =
       `⚠️ Маячок (${esc(addrText(target))}) мовчить уже ${fmtLeft(minsBetween(sig.at, now))}. ` +
       `Останній сигнал о ${kyivTime(sig.at)}: ${sig.on ? "світло було" : "світла не було"}. Перевірте телефон і Wi-Fi.`;
