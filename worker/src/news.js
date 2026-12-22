@@ -8,6 +8,7 @@ import { classifyNews, isExtreme } from "./news-text.js";
 import { getEmergency, onButtons, offButtons, emergencyOnText } from "./emergency.js";
 import { kyivTime } from "./schedule.js";
 
+export const NEWS_CRON = "1-59/2 * * * *"; // як у wrangler.toml; окремо від Світлобота — у кожного запуску свої ліміти
 export const NEWS_CHANNELS = { dtek_ua: "ДТЕК", VA_Kyiv: "КМВА" };
 const MAX_AGE_MS = 6 * 3600_000; // старіші дописи (наприклад, після перерви) вже не новина
 const SAME_NEWS_MS = 90 * 60_000; // КМВА повторює дописи ДТЕК — про те саме двічі не питаємо
@@ -124,7 +125,7 @@ async function onBanner(env, st, now) {
   st.banner = banner.text;
 }
 
-// Кожні 2 хв: банер і один із каналів по черзі (ліміт запитів воркера за запуск)
+// Кожні 2 хв: банер і один із каналів по черзі
 export async function onNews(env, now = Date.now()) {
   if (!env.ADMIN_CHAT_ID) return;
   const raw = (await getMeta(env, "news")) || "{}";

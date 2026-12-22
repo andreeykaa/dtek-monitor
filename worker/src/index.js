@@ -5,7 +5,7 @@ import { onSchedule } from "./github.js";
 import { SVITLO_CRON, onSvitlo } from "./svitlo.js";
 import { BEACON_PATH, onBeaconSignal, onBeacon } from "./beacon.js";
 import { onMessage, onCallback } from "./router.js";
-import { onNews } from "./news.js";
+import { NEWS_CRON, onNews } from "./news.js";
 import { isFlood } from "./limits.js";
 import { isAdmin } from "./telegram.js";
 
@@ -13,13 +13,15 @@ export default {
   async scheduled(event, env, ctx) {
     if (event?.cron === SVITLO_CRON) {
       ctx.waitUntil(
-        onNews(env)
-          .catch((e) => console.error("news error:", e?.stack || e))
-          .then(() => onSvitlo(env))
+        onSvitlo(env)
           .catch((e) => console.error("svitlo error:", e?.stack || e))
           .then(() => env.ADMIN_CHAT_ID && onBeacon(env))
           .catch((e) => console.error("beacon error:", e?.stack || e))
       );
+      return;
+    }
+    if (event?.cron === NEWS_CRON) {
+      ctx.waitUntil(onNews(env).catch((e) => console.error("news error:", e?.stack || e)));
       return;
     }
     ctx.waitUntil(onSchedule(env).catch((e) => console.error("schedule error:", e?.stack || e)));

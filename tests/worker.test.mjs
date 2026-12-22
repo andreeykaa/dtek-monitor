@@ -15,7 +15,7 @@ import { parseSvitlo, svitloText, factText } from "../worker/src/svitlo-text.js"
 import { SVITLO_CRON } from "../worker/src/svitlo.js";
 import { beaconStep, beaconAskText } from "../worker/src/beacon.js";
 import { classifyNews, isExtreme } from "../worker/src/news-text.js";
-import { onNews } from "../worker/src/news.js";
+import { NEWS_CRON, onNews } from "../worker/src/news.js";
 import { resetFlood } from "../worker/src/limits.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
@@ -529,6 +529,14 @@ describe("новини про графіки: запитання адміну", 
     await tap(ADMIN, "em:on:all:e");
     assert.ok(meta("emergency"));
     assert.match(meta("broadcast").html, /🚨 <b>Екстрені відключення по Києву<\/b>/);
+  });
+  test("крон новин збігається з wrangler.toml і не запускає перевірку", async () => {
+    assert.ok(fs.readFileSync(new URL("../worker/wrangler.toml", import.meta.url), "utf8").includes(`"${NEWS_CRON}"`));
+    const waits = [];
+    await worker.scheduled({ cron: NEWS_CRON }, env(), { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    assert.deepEqual(dispatched, []);
+    assert.ok(Date.parse(meta("news").dtek_ua.at) > now || Date.parse(meta("news").VA_Kyiv.at) > now);
   });
   test("окремий район: лише до відома, без кнопок", async () => {
     add("dtek_ua", 11, PART);
