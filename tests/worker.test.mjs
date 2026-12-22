@@ -587,6 +587,23 @@ describe("новини про графіки: запитання адміну", 
     await tick();
     assert.match(last().text, /не розпізнав[\s\S]*&lt;нове&gt;/);
   });
+  test("банер: перший побачений і той самий після зникнення — теж новина", async () => {
+    const text = "Шановні клієнти! Введені екстрені відключення електроенергії. Графіки не діють.";
+    setM("banner", { text });
+    await tick();
+    assert.equal(sent.length, 1);
+    setM("banner", { text: "" });
+    await tick();
+    setM("banner", { text });
+    await tick();
+    assert.equal(sent.length, 1); // щойно питали — не повторюємо
+    setM("banner", { text: "" });
+    await tick();
+    now += 3 * 3600_000;
+    setM("banner", { text });
+    await tick();
+    assert.equal(sent.length, 2);
+  });
   test("канал не читається ~годину — одне попередження", async () => {
     pages.dtek_ua = "";
     await tick(40);

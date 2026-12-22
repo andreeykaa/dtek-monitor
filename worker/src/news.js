@@ -117,8 +117,8 @@ async function onChannel(env, st, channel, now) {
 
 async function onBanner(env, st, now) {
   const banner = JSON.parse((await getMeta(env, "banner")) || "null");
-  if (!banner?.text || banner.text === st.banner) return;
-  if (st.banner != null) {
+  if (!banner || banner.text === st.banner) return;
+  if (banner.text) {
     const kind = classifyNews(banner.text, { banner: true });
     if (kind !== "service" && !(await propose(env, st, kind, { text: banner.text, from: "Банер на сайті ДТЕК" }, now))) return;
   }

@@ -639,7 +639,7 @@ class BannerTest(unittest.TestCase):
     def test_saved_only_when_changed(self):
         self.add(1)
         self.run_at(9, 0)
-        self.assertIsNone(self.saved())
+        self.assertIsNone(self.saved())                      # банера немає й не було — без запису
         self.banner = "Шановні клієнти!  \u200bГрафіки не діють."
         self.assertEqual(self.run_at(9, 10), [])             # користувачам нічого
         first = self.saved()
@@ -648,7 +648,7 @@ class BannerTest(unittest.TestCase):
         self.assertEqual(self.saved(), first)                # той самий текст — без запису
         self.banner = None
         self.run_at(9, 30)
-        self.assertEqual(self.saved(), first)                # банер не прочитано — попередній лишається
+        self.assertEqual(self.saved()["text"], "")           # банер зник
         self.banner = "Шановні клієнти! Діють стабілізаційні відключення."
         self.run_at(9, 40)
         self.assertIn("стабілізаційні", self.saved()["text"])
