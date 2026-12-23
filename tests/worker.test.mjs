@@ -943,11 +943,16 @@ describe("Світлобот (пробний режим)", () => {
     page = ON + off;
     await svitlo();
     assert.match(last().text, /за графіком/i); // звичайний режим
+    assert.doesNotMatch(last().text, /🚨/);
     db.prepare("INSERT INTO meta (key, value) VALUES ('emergency', '{\"at\":\"2026-12-07T14:50:00Z\"}')").run();
     page = ON + off + on;
     await svitlo();
-    assert.match(last().text, /з'явилося о 17:34/);
+    assert.match(plain(last()), /з'явилося о 17:34 .*\n⏱ Світла не було 1 год\n🚨 Графіки поки не діють, світло можуть знову вимкнути$/);
     assert.doesNotMatch(last().text, /за графіком/i);
+    page = ON + off + on + post(258, "2026-12-07T16:38:00+00:00", "🔴 18:34 Світло зникло", "🕓 Воно було 1год");
+    await svitlo();
+    assert.match(last().text, /зникло о 18:34/);
+    assert.doesNotMatch(last().text, /🚨|за графіком/i);
   });
 
   test("тексти з графіком", () => {

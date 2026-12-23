@@ -174,7 +174,7 @@ async function onSvitloSource(env, src, budget) {
     const emergency = await getEmergency(env);
     const textFor = (days, trial) =>
       emergency
-        ? svitloText(last, null, src, null, trial)
+        ? svitloText(last, null, src, null, trial, true)
         : svitloText(last, scheduleAt(days, last.date, last.minute), src, days, trial);
     let items;
     if (src.live) {

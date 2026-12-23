@@ -76,7 +76,7 @@ function nextOutageLine(lastDaysJson, date, minute) {
   return `📅 Наступне відключення за графіком: ${spanFrom(i, j)}`;
 }
 
-export function svitloText(ev, sched, src, lastDaysJson = null, trial = false) {
+export function svitloText(ev, sched, src, lastDaysJson = null, trial = false, emergency = false) {
   const head = trial
     ? `🧪 <i>Пробний режим (${esc(src.targets.map(addrText).join("; "))}) — так побачать мешканці:</i>\n\n`
     : "";
@@ -92,6 +92,7 @@ export function svitloText(ev, sched, src, lastDaysJson = null, trial = false) {
   if (ev.dur != null) lines.push(`⏱ Світла не було ${fmtLeft(ev.dur)}`);
   const next = lastDaysJson ? nextOutageLine(lastDaysJson, ev.date, ev.minute) : "";
   if (next) lines.push(next);
+  if (emergency) lines.push(EMERGENCY_BACK_LINE);
   return head + lines.join("\n");
 }
 
@@ -130,6 +131,7 @@ export function svitloIntro(src, target, forNew = false) {
   );
 }
 
+const EMERGENCY_BACK_LINE = "🚨 Графіки поки не діють, світло можуть знову вимкнути"; // у «Світло з'явилося»
 const EMERGENCY_FACT_LINE = "🚨 Графіки зараз не діють"; // замість рядка «за графіком»
 
 export function factText(fact, lastDaysJson, now = new Date(), emergency = false) {
