@@ -690,11 +690,31 @@ class EmergencyTest(unittest.TestCase):
         self.assertIn("13:00 — вимкнення світла за графіком", self.texts(1)[0])
         self.assertTrue(self.pinned(1).startswith("📌 Сьогодні"))
 
-    def test_schedule_changes_still_sent(self):
+    NOTE = "\n\n🚨 Екстрені відключення тривають, графік поки не діє\n\n📅 "
+
+    def test_schedule_messages_have_note(self):
         self.add(1, days=["yes"] * 24)
-        self.meta("emergency", {"at": "2026-11-17T10:00:00Z"})
+        self.meta("emergency", {"at": "2026-11-17T10:00:00Z"})   # запис без extreme — екстрені
         self.run_at(9, 0)
-        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+        self.assertRegex(self.texts(1)[0], r"^⚡ Змінився графік на сьогодні\n📍 [^\n]+" + self.NOTE)
+        self.tomorrow = ["yes"] * 24
+        self.meta("emergency", {"at": "2026-11-17T10:00:00Z", "extreme": False})
+        self.run_at(9, 10)
+        self.assertIn("З'явився графік на завтра", self.texts(1)[0])
+        self.assertIn("\n\n🚨 Графіки тимчасово не діють\n\n📅 ", self.texts(1)[0])
+        self.off()
+        self.tomorrow = ["no"] * 24
+        self.run_at(9, 20)
+        self.assertIn("Змінився графік на завтра", self.texts(1)[0])
+        self.assertNotIn("🚨", self.texts(1)[0])
+
+    def test_new_address_note_not_saved(self):
+        self.add(1, state="pending")
+        self.meta("emergency", {"at": "2026-11-17T10:00:00Z", "extreme": True})
+        self.run_at(9, 0)
+        self.assertEqual(sum(self.NOTE in t for t in self.texts(1)), 1)
+        saved = self.con.execute("SELECT last_text FROM users WHERE chat_id = 1").fetchone()[0]
+        self.assertNotIn("🚨", saved)                        # інакше на кнопці «Графік» позначок було б дві
 
     def test_end_message_has_own_status(self):
         self.add(42)

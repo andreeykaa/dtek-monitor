@@ -214,7 +214,7 @@ export async function onCallback(env, cb) {
     await clearButtons();
     return onGroupFixCallback(env, chatId, data);
   }
-  if (/^em:(no|(on|off):(all|quiet)|on:all:e)$/.test(data) && isAdmin(env, chatId)) {
+  if (/^em:(no|(on|off):(all|quiet)|on:(all|quiet):e)$/.test(data) && isAdmin(env, chatId)) {
     await clearButtons();
     return onEmergencyCallback(env, chatId, data);
   }

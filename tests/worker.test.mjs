@@ -523,7 +523,7 @@ describe("новини про графіки: запитання адміну", 
     assert.equal(sent.length, 1);
     assert.equal(String(sent[0].chat_id), String(ADMIN));
     assert.match(sent[0].text, /по всьому Києву[\s\S]*t\.me\/dtek_ua\/11/);
-    assert.deepEqual(buttons(sent[0]), ["em:on:all:e", "em:on:quiet", "em:no"]);
+    assert.deepEqual(buttons(sent[0]), ["em:on:all:e", "em:on:quiet:e", "em:no"]);
     assert.equal(meta("emergency"), null);
     assert.equal(meta("broadcast"), null);
     await tap(ADMIN, "em:on:all:e");
@@ -554,6 +554,24 @@ describe("новини про графіки: запитання адміну", 
     await tick();
     assert.deepEqual(buttons(sent[0]), ["em:off:all", "em:off:quiet", "em:no"]);
     assert.ok(meta("emergency")); // без кнопки не вимикається
+  });
+  test("екстрені чи ні: запам'ятовує причину для позначки в графіку", async () => {
+    await tap(ADMIN, "em:on:quiet");
+    assert.equal(meta("emergency").extreme, false);
+    add("dtek_ua", 11, "‼️Київ: масштабна аварія<br/>Графіки відключень у столиці не діють.");
+    await tick();
+    assert.equal(meta("emergency").extreme, false);
+    add("dtek_ua", 12, ALL);
+    await tick();
+    assert.equal(meta("emergency").extreme, true);
+    await tap(ADMIN, "em:off:quiet");
+    await tap(ADMIN, "em:on:quiet:e");
+    assert.equal(meta("emergency").extreme, true);
+    await tap(ADMIN, "em:off:quiet");
+    now += 3 * 3600_000;
+    add("dtek_ua", 13, ALL);
+    await tick();
+    assert.equal(meta("emergency"), null); // новина сама режим не вмикає
   });
   test("режим уже ввімкнено — підтвердження без кнопок", async () => {
     setM("emergency", { at: "2026-12-02T07:00:00Z" });

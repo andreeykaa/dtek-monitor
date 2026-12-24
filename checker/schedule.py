@@ -199,7 +199,8 @@ def today_tomorrow():
     return ((t.isoformat(), "сьогодні"), ((t + timedelta(days=1)).isoformat(), "завтра"))
 
 
-def status_text(u, days, update):
+def status_text(u, days, update, note=None):
+    """note — позначка аварійного режиму під адресою."""
     blocks = []
     for d, label in today_tomorrow():
         if d in days:
@@ -207,9 +208,9 @@ def status_text(u, days, update):
         elif label == "завтра":
             blocks.append("<i>Графік на завтра ще не опубліковано</i>")
     if not any(d in days for d, _ in today_tomorrow()):
-        blocks = ["Графіків поки немає."]
+        blocks, note = ["Графіків поки немає."], None
     return "\n\n".join([header_html("Графік відключень", u["street"], u["house"], u["grp"])]
-                       + blocks + [footer_html(update)])
+                       + ([note] if note else []) + blocks + [footer_html(update)])
 
 
 def now_status(days, now):

@@ -1,5 +1,6 @@
 // Аварійний режим: графіки не діють. Вмикає й вимикає адмін (/emergency_on, /emergency_off).
-// Стан — meta emergency = {at} (немає ключа — режим вимкнено). Його ж читає перевірка (checker/emergency.py).
+// Стан — meta emergency = {at, extreme} (немає ключа — режим вимкнено; extreme — оголошено екстрені, від цього залежить
+// позначка в повідомленнях із графіком; у записі без цього поля — екстрені). Його ж читає перевірка (checker/emergency.py).
 
 import { send } from "./telegram.js";
 import { getMeta, setMeta } from "./db.js";
@@ -22,7 +23,7 @@ const button = (text, data) => [{ text, callback_data: data }];
 const CANCEL = button("Скасувати", "em:no");
 export const onButtons = (extreme = false) => [
   button("🚨 Увімкнути й надіслати всім", `em:on:all${extreme ? ":e" : ""}`),
-  button("🔕 Увімкнути без розсилки", "em:on:quiet"),
+  button("🔕 Увімкнути без розсилки", `em:on:quiet${extreme ? ":e" : ""}`),
   CANCEL,
 ];
 export const offButtons = () => [
@@ -30,6 +31,12 @@ export const offButtons = () => [
   button("🔕 Вимкнути без розсилки", "em:off:quiet"),
   CANCEL,
 ];
+
+// Режим увімкнули ще до оголошення екстрених — запам'ятати, що вони є (сам режим це не вмикає)
+export async function markExtreme(env) {
+  const cur = await getEmergency(env);
+  if (cur?.extreme === false) await setMeta(env, "emergency", JSON.stringify({ ...cur, extreme: true }));
+}
 
 export async function onEmergencyCmd(env, chatId, on) {
   const cur = await getEmergency(env);
@@ -55,7 +62,10 @@ export async function onEmergencyCallback(env, chatId, data) {
   if (who === "all" && queued && !queued.emergency) {
     return send(env, chatId, "Попередня розсилка ще не пішла. Спробуйте за кілька хвилин або виберіть варіант без розсилки.");
   }
-  if (on) await setMeta(env, "emergency", JSON.stringify(cur || { at: new Date().toISOString() }));
+  if (on) {
+    const next = cur || { at: new Date().toISOString(), extreme: false };
+    await setMeta(env, "emergency", JSON.stringify(extreme ? { ...next, extreme: true } : next));
+  }
   else await setMeta(env, "emergency", null);
   if (who === "all") {
     await setMeta(

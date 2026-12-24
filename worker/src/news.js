@@ -5,7 +5,7 @@
 import { esc, send } from "./telegram.js";
 import { getMeta, setMeta } from "./db.js";
 import { classifyNews, isExtreme } from "./news-text.js";
-import { getEmergency, onButtons, offButtons, emergencyOnText } from "./emergency.js";
+import { getEmergency, onButtons, offButtons, emergencyOnText, markExtreme } from "./emergency.js";
 import { kyivTime } from "./schedule.js";
 
 export const NEWS_CRON = "1-59/2 * * * *"; // як у wrangler.toml; окремо від Світлобота — у кожного запуску свої ліміти
@@ -77,6 +77,7 @@ const RANK = ["all", "part", "end", "unsure"];
 
 // -> чи можна вважати новину обробленою (false — не доставлено, спробуємо ще раз)
 async function propose(env, st, kind, item, now) {
+  if (kind === "all" && isExtreme(item.text)) await markExtreme(env);
   const key = kind === "all" || kind === "end" ? "" : item.text.toLowerCase().replace(/[^а-яіїєґ]/g, "").slice(0, 60);
   if (st.last && st.last.kind === kind && st.last.key === key && now - Date.parse(st.last.at) < SAME_NEWS_MS) return true;
   const m = newsMessage(kind, item, await getEmergency(env));

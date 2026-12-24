@@ -28,7 +28,7 @@ from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
 from svitlo import worker_report, SVITLO_MUTE_KB, svitlo_target, svitlo_fact
-from emergency import state_from_db, broadcast_text
+from emergency import state_from_db, broadcast_text, schedule_note
 from group_fix import group_fixes, group_fix_after
 from pin import pin_eligible, pin_all
 
@@ -78,7 +78,7 @@ def streets_to_ask(db, users, fixes, now) -> set:
     return need | set(stale[:REFRESH_PER_RUN])
 
 
-def confirm_address(u, resp, fact, update, fixes, kb, sv_target):
+def confirm_address(u, resp, fact, update, fixes, kb, sv_target, note=None):
     """Нова адреса: чи є такий будинок на сайті ДТЕК.
     -> (зміни для users, повідомлення, графік, чи познайомили зі Світлоботом)"""
     street, house = u["street"], u["house"]
@@ -103,11 +103,12 @@ def confirm_address(u, resp, fact, update, fixes, kb, sv_target):
                       "⚠️ Але ДТЕК не вказує для цього будинку групу відключень, "
                       "тому графік відстежити не вийде.", kb)], days, False
 
-    new["last_text"] = status_text({**u, "house": key, "grp": grp}, days, update)
+    row = {**u, "house": key, "grp": grp}
+    new["last_text"] = status_text(row, days, update)  # без позначки: на кнопці «Графік» її додає воркер
     msgs = [(f"✅ <b>Адресу підтверджено!</b>\n📍 {html.escape(street)}, {html.escape(key)} · "
              f"група {html.escape(group_name(grp))}\n\n"
              "🔔 Я напишу, коли графік на сьогодні зміниться або з'явиться графік на завтра.", kb),
-            (new["last_text"], kb)]
+            (status_text(row, days, update, note), kb)]
     if u["warn"] is None:  # перша реєстрація — один раз пропонуємо попередження
         msgs.append((OFFER_TEXT, OFFER_KEYBOARD))
         new["warn"] = 0
@@ -166,6 +167,7 @@ def main() -> int:
         log("⚠️ Список вулиць на сторінці не знайдено")
 
     emergency, bc_raw, banner_raw = state_from_db(db)
+    note = schedule_note(emergency)
     if emergency:
         log("Аварійний режим: графіки не діють — попередження вимкнено")
 
@@ -199,7 +201,7 @@ def main() -> int:
         if u["state"] == "pending":
             if resp is None:
                 continue  # помилка запиту — спробуємо наступного разу
-            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, fact, update, fixes, kbs[cid], sv_target)
+            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, fact, update, fixes, kbs[cid], sv_target, note)
             upd(u, **new)
             if new["state"] == "active":
                 log(f"{anon(cid)}: адресу підтверджено ({group_name(new['grp']) or 'без групи'})")
@@ -250,7 +252,7 @@ def main() -> int:
             pin_jobs[cid] = ({**u, "grp": grp}, days)
         if blocks:
             outbox[cid] = [("\n\n".join([header_html(" · ".join(titles), street, house, grp)]
-                                        + blocks + [footer_html(update)]), kbs[cid])]
+                                        + ([note] if note else []) + blocks + [footer_html(update)]), kbs[cid])]
         keep = {d: v for d, v in {**old_days, **days}.items() if d >= today_tomorrow()[0][0]}
         if keep != old_days or text != u["last_text"] or grp != u["grp"]:
             upd(u, grp=grp, last_days=json.dumps(keep), last_text=text)
@@ -297,7 +299,7 @@ def main() -> int:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
     try:
         jobs = {c: j for c, j in pin_jobs.items() if results.get(c) in (None, "ok")}
-        pinned_n = pin_all(db, jobs, update, emergency)
+        pinned_n = pin_all(db, jobs, update, bool(emergency))
         if pinned_n:
             log(f"Закріплений графік оновлено: {pinned_n}")
     except Exception as e:  # закріплене повідомлення ніколи не має ламати основну перевірку
