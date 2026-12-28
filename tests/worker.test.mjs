@@ -404,7 +404,8 @@ describe("аварійний режим: /emergency_on, /emergency_off", () => {
     assert.equal(meta("emergency"), null); // до натискання нічого не вмикається
     await tap(ADMIN, "em:on:all");
     assert.ok(meta("emergency").at);
-    assert.match(meta("broadcast").html, /Попередження за 30 хв поки не надсилаю/);
+    assert.match(meta("broadcast").html, /без графіка\. Попередження за 30 хв поки не надсилаю\. Напишу/);
+    assert.match(meta("broadcast").html_no_warn, /без графіка\. Напишу, коли графіки знову діятимуть\.$/);
     assert.equal(meta("broadcast").status, false);
     assert.deepEqual(dispatched, ["emergency"]);
   });

@@ -5,7 +5,7 @@
 import { esc, send } from "./telegram.js";
 import { getMeta, setMeta } from "./db.js";
 import { classifyNews, isExtreme } from "./news-text.js";
-import { getEmergency, onButtons, offButtons, emergencyOnText, markExtreme } from "./emergency.js";
+import { getEmergency, onButtons, offButtons, emergencyOnPreview, markExtreme } from "./emergency.js";
 import { kyivTime } from "./schedule.js";
 
 export const NEWS_CRON = "1-59/2 * * * *"; // як у wrangler.toml; окремо від Світлобота — у кожного запуску свої ліміти
@@ -60,7 +60,7 @@ export function newsMessage(kind, item, emergency) {
   let rows = null;
   if (kind === "all" && emergency) lines.push("Аварійний режим уже ввімкнено, робити нічого не потрібно.");
   else if (kind === "all") {
-    lines.push(`<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${emergencyOnText(extreme)}`);
+    lines.push(emergencyOnPreview(extreme));
     rows = onButtons(extreme);
   } else if (kind === "end") {
     lines.push("Вимкнути аварійний режим?");

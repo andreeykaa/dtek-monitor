@@ -275,7 +275,7 @@ def main() -> int:
     by_id = {u["chat_id"]: u for u in users}
     for cid in bc_ids:
         days_json = (updates.get(cid) or by_id[cid])["last_days"]
-        outbox.setdefault(cid, []).append((broadcast_text(broadcast, days_json, now), kbs[cid]))
+        outbox.setdefault(cid, []).append((broadcast_text(broadcast, days_json, now, by_id[cid]["warn"]), kbs[cid]))
 
     # ---------- розсилка (паралельно) і одне пакетне оновлення бази
     if outbox or pin_jobs:

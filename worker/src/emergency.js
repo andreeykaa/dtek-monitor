@@ -8,11 +8,16 @@ import { triggerCheck } from "./github.js";
 import { kyivTime } from "./schedule.js";
 import { extremeNow } from "./news.js";
 
-// extreme — ДТЕК чи КМВА назвали відключення екстреними
-export const emergencyOnText = (extreme = false) =>
+// extreme — ДТЕК чи КМВА назвали відключення екстреними; warn — чи ввімкнені в людини попередження за 30 хв
+export const emergencyOnText = (extreme = false, warn = true) =>
   `🚨 <b>${extreme ? "Екстрені відключення по Києву" : "Графіки відключень тимчасово не діють"}</b>\n\n` +
   "Через атаку на енергетику світло можуть вимикати й вмикати без графіка. " +
-  "Попередження за 30 хв поки не надсилаю. Напишу, коли графіки знову діятимуть.";
+  (warn ? "Попередження за 30 хв поки не надсилаю. " : "") +
+  "Напишу, коли графіки знову діятимуть.";
+// Те, що бачить адмін перед розсилкою
+export const emergencyOnPreview = (extreme) =>
+  `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${emergencyOnText(extreme)}\n\n` +
+  "<i>Рядок про попередження отримають лише ті, у кого вони ввімкнені.</i>";
 export const EMERGENCY_OFF_TEXT = "✅ <b>Графіки знову діють</b>"; // «Зараз за графіком: …» кожному додає перевірка
 export const EMERGENCY_NOW_TEXT =
   "🚨 <b>Графіки зараз не діють</b>\nКоли дадуть світло, невідомо. Напишу, щойно графіки повернуться.";
@@ -43,8 +48,10 @@ export async function onEmergencyCmd(env, chatId, on) {
   const cur = await getEmergency(env);
   if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено.");
   const extreme = on && (await extremeNow()); // ДТЕК чи КМВА вже оголосили екстрені — так і напишемо
-  const preview = `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${on ? emergencyOnText(extreme) : EMERGENCY_OFF_TEXT}` +
-    (on ? "" : "\n\nЗараз за графіком: <i>стан для адреси користувача</i>.");
+  const preview = on
+    ? emergencyOnPreview(extreme)
+    : `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${EMERGENCY_OFF_TEXT}` +
+      "\n\nЗараз за графіком: <i>стан для адреси користувача</i>.";
   const rows = !on ? offButtons() : cur ? [button("📤 Надіслати всім", `em:on:all${extreme ? ":e" : ""}`), CANCEL] : onButtons(extreme);
   const head = on && cur ? `🚨 Аварійний режим уже ввімкнено (з ${kyivTime(cur.at)}).\n\n` : "";
   return send(env, chatId, head + preview, {
@@ -75,6 +82,7 @@ export async function onEmergencyCallback(env, chatId, data) {
       "broadcast",
       JSON.stringify({
         html: on ? emergencyOnText(!!extreme) : EMERGENCY_OFF_TEXT,
+        ...(on && { html_no_warn: emergencyOnText(!!extreme, false) }), // кому який — вирішує перевірка
         to: null, admin: chatId, at: new Date().toISOString(), emergency: true, status: !on,
       })
     );

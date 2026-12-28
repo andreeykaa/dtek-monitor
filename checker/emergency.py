@@ -23,8 +23,8 @@ def state_from_db(db):
     return json.loads(m.get("emergency") or "null"), m.get("broadcast"), m.get("banner")
 
 
-def broadcast_text(broadcast, last_days, now) -> str:
-    """Текст розсилки; для «графіки знову діють» — зі станом за графіком саме цього користувача."""
-    text = broadcast["html"]
+def broadcast_text(broadcast, last_days, now, warn) -> str:
+    """Текст розсилки: без рядка про попередження (html_no_warn), якщо в людини вони вимкнені; для «графіки знову діють» — зі станом за графіком саме цього користувача."""
+    text = broadcast["html"] if warn == 1 else broadcast.get("html_no_warn", broadcast["html"])
     st = now_status(json.loads(last_days or "{}"), now) if broadcast.get("status") else None
     return f"{text}\n\nЗараз за графіком: {st}." if st else text

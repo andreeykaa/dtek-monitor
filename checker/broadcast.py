@@ -36,7 +36,7 @@ def broadcast_only(db, users) -> None:
     active = broadcast_targets(broadcast, users)
     ensure_writable(db)
     now = datetime.now(KYIV)
-    results = send_all({u["chat_id"]: [(broadcast_text(broadcast, u["last_days"], now), main_keyboard(u["warn"] == 1))]
+    results = send_all({u["chat_id"]: [(broadcast_text(broadcast, u["last_days"], now, u["warn"]), main_keyboard(u["warn"] == 1))]
                         for u in active})
     for cid, st in results.items():
         if st == "blocked":

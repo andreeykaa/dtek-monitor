@@ -725,6 +725,19 @@ class EmergencyTest(unittest.TestCase):
         self.assertEqual(self.texts(1), ["✅ Графіки знову діють\n\nЗараз за графіком: 🟢 світло є до 13:00."])
         self.assertEqual(self.texts(2)[-1], "✅ Графіки знову діють")   # без групи — без стану
 
+    def test_warn_line_only_for_those_with_warnings(self):
+        def fill():
+            self.meta("broadcast", {"html": "🚨 З рядком", "html_no_warn": "🚨 Без рядка", "admin": 42, "emergency": True})
+        for cid, warn in ((42, 1), (1, 1), (2, 0), (3, None)):
+            self.add(cid, warn=warn)
+        self.addCleanup(setattr, check, "PAUSED", check.PAUSED)
+        for i, paused in enumerate((False, True)):           # на паузі розсилка йде окремим шляхом
+            check.PAUSED = paused
+            fill()
+            self.run_at(9, i)
+            self.assertEqual([self.texts(c)[-1] for c in (1, 2, 3)], ["🚨 З рядком", "🚨 Без рядка", "🚨 Без рядка"])
+            self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'broadcast'").fetchone()[0], 0)
+
     def test_new_broadcast_queued_while_sending_is_kept(self):
         self.add(42)
         self.meta("broadcast", {"html": "перша", "admin": 42})
