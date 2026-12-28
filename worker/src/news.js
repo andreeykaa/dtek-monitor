@@ -88,6 +88,19 @@ async function propose(env, st, kind, item, now) {
   return true;
 }
 
+// Чи екстрені зараз за каналами: останній допис за добу про весь Київ (для тексту /emergency_on)
+export async function extremeNow(now = Date.now()) {
+  const lists = await Promise.all(Object.keys(NEWS_CHANNELS).map(readPosts));
+  const last = lists
+    .flat()
+    .filter((p) => now - Date.parse(p.at) < 24 * 3600_000)
+    .map((p) => ({ ...p, kind: classifyNews(p.text) }))
+    .filter((p) => p.kind === "all" || p.kind === "end")
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    .at(-1);
+  return last?.kind === "all" && isExtreme(last.text);
+}
+
 async function onChannel(env, st, channel, now) {
   const prev = st[channel] || {};
   const posts = await readPosts(channel);

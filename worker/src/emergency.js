@@ -6,6 +6,7 @@ import { send } from "./telegram.js";
 import { getMeta, setMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
 import { kyivTime } from "./schedule.js";
+import { extremeNow } from "./news.js";
 
 // extreme — ДТЕК чи КМВА назвали відключення екстреними
 export const emergencyOnText = (extreme = false) =>
@@ -41,9 +42,10 @@ export async function markExtreme(env) {
 export async function onEmergencyCmd(env, chatId, on) {
   const cur = await getEmergency(env);
   if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено.");
-  const preview = `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${on ? emergencyOnText() : EMERGENCY_OFF_TEXT}` +
+  const extreme = on && (await extremeNow()); // ДТЕК чи КМВА вже оголосили екстрені — так і напишемо
+  const preview = `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${on ? emergencyOnText(extreme) : EMERGENCY_OFF_TEXT}` +
     (on ? "" : "\n\nЗараз за графіком: <i>стан для адреси користувача</i>.");
-  const rows = !on ? offButtons() : cur ? [button("📤 Надіслати всім", "em:on:all"), CANCEL] : onButtons();
+  const rows = !on ? offButtons() : cur ? [button("📤 Надіслати всім", `em:on:all${extreme ? ":e" : ""}`), CANCEL] : onButtons(extreme);
   const head = on && cur ? `🚨 Аварійний режим уже ввімкнено (з ${kyivTime(cur.at)}).\n\n` : "";
   return send(env, chatId, head + preview, {
     reply_markup: { inline_keyboard: rows },

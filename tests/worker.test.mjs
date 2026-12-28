@@ -465,6 +465,15 @@ describe("новини про графіки: розпізнавання", () =>
       assert.notEqual(classifyNews(p.text.replace(/\n/g, " ")), "all", p.post);
     }
   });
+  test("райони області поруч із Києвом — не київські райони", () => {
+    const tail = ": за командою Укренерго застосовані екстрені відключення\nГрафіки не діють.";
+    for (const area of ["райони області", "райони Київської області", "райони Київщини", "райони"]) {
+      assert.equal(classifyNews(`‼️Київ, а також Броварський, Обухівський та Фастівський ${area}${tail}`), "all", area);
+      assert.equal(classifyNews(`‼️Дарницький район Києва, а також Броварський і Бучанський ${area}${tail}`), "part", area);
+      assert.equal(classifyNews(`‼️Броварський та Бучанський ${area}${tail}`), null, area);
+    }
+    assert.equal(classifyNews(`‼️Київ, Дарницький та Бориспільський райони${tail}`), "part");
+  });
   test("банер сайту", () => {
     const N = "Шановні клієнти! За наказом НЕК Укренерго 17.11 діють стабілізаційні відключення електроенергії. ";
     const cases = [
@@ -572,6 +581,19 @@ describe("новини про графіки: запитання адміну", 
     add("dtek_ua", 13, ALL);
     await tick();
     assert.equal(meta("emergency"), null); // новина сама режим не вмикає
+  });
+  test("/emergency_on бере назву з останньої новини: екстрені, скасовані, немає новин", async () => {
+    now = Date.now();
+    const title = async () => {
+      await msg(ADMIN, "/emergency_on");
+      return [plain(last()).includes("🚨 Екстрені відключення по Києву"), buttons(last())[0]];
+    };
+    pages = { dtek_ua: post("dtek_ua", 11, ALL, now - 7200_000), VA_Kyiv: post("VA_Kyiv", 51, PART, now - 60_000) };
+    assert.deepEqual(await title(), [true, "em:on:all:e"]);
+    pages.VA_Kyiv += post("VA_Kyiv", 52, END, now - 30_000);
+    assert.deepEqual(await title(), [false, "em:on:all"]);
+    pages = { dtek_ua: "", VA_Kyiv: "" };
+    assert.deepEqual(await title(), [false, "em:on:all"]);
   });
   test("режим уже ввімкнено — підтвердження без кнопок", async () => {
     setM("emergency", { at: "2026-12-02T07:00:00Z" });
