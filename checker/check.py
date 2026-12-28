@@ -152,8 +152,11 @@ def main() -> int:
 
     site = fetch_site(query)
     fact = site.get("fact") or {}
-    if not fact.get("data"):
+    if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
+    no_schedule = not fact.get("data")  # сторінка справна, але графіка ДТЕК ще не виклав
+    if no_schedule:
+        log("Графіка на сайті ДТЕК поки немає — працюємо без нього")
     update = fact.get("update", "")
     houses_by_street = {s: r for s, r in (site.get("houses") or {}).items() if not r.get("error")}
     for s, r in (site.get("houses") or {}).items():
@@ -214,6 +217,8 @@ def main() -> int:
         # ---------- активний: пошук змін
         grp = u["grp"]
         site_grp = None
+        if no_schedule:
+            resp = None  # групу уточнимо, коли буде графік: показати зміну зараз нема на чому
         if resp is not None:  # вулицю щойно перепитали — уточнюємо групу
             houses = resp.get("data") or {}
             key = find_house(houses, house)
@@ -223,15 +228,16 @@ def main() -> int:
                 groups = houses[key].get("sub_type_reason") or []
                 grp = groups[0] if groups else ""
                 site_grp = grp
-        if fixes.get(f"{street}|{house}"):
+        if fixes.get(f"{street}|{house}") and not no_schedule:
             if site_grp:
                 fix_site[f"{street}|{house}"] = site_grp
             grp = fixes[f"{street}|{house}"]
         if not grp:
             continue
 
-        days = days_for(fact, grp)
         old_days = json.loads(u["last_days"] or "{}")
+        # графік зник із сайту посеред дня — лишаємо останній відомий
+        days = {d: v for d, v in old_days.items() if d >= today_tomorrow()[0][0]} if no_schedule else days_for(fact, grp)
         blocks, titles = [], []
         for d, label in today_tomorrow():
             new, old = days.get(d), old_days.get(d)
@@ -294,7 +300,8 @@ def main() -> int:
             log(f"{anon(cid)}: заблокував бота — відписано")
     apply_updates(db, list(updates.values()))
     try:
-        group_fix_after(db, fixes, fix_site, houses_by_street)
+        if not no_schedule:
+            group_fix_after(db, fixes, fix_site, houses_by_street)
     except Exception as e:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
     try:
@@ -320,7 +327,7 @@ def main() -> int:
     except Exception as e:  # банер ніколи не має ламати основну перевірку
         log(f"Банер: помилка {type(e).__name__}: {e}")
 
-    if query:
+    if query and not no_schedule:
         db.q("INSERT INTO meta (key, value) SELECT 'street:' || j.value, ? FROM json_each(?) AS j WHERE true "
              "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
              now.isoformat(timespec="seconds"), json.dumps(sorted(houses_by_street), ensure_ascii=False))

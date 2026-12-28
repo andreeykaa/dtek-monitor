@@ -662,6 +662,87 @@ class BannerTest(unittest.TestCase):
         self.assertEqual(schedule.now_status(days, at(19, 0)), "🟢 світло є до 22:00")
 
 
+class NoScheduleTest(unittest.TestCase):
+    """Сторінка ДТЕК справна, але графіка на ній ще немає."""
+    setUp, tearDown = CheckerTest.setUp, CheckerTest.tearDown
+    add, run_at, texts, row = CheckerTest.add, CheckerTest.run_at, CheckerTest.texts, CheckerTest.row
+
+    def site(self, empty):
+        if not hasattr(self, "full"):
+            self.full = check.fetch_site
+
+        def fake(streets):
+            res = self.full(streets)
+            if empty:
+                res["fact"]["data"] = []                     # порожній масив PHP
+            return res
+        patch("fetch_site", fake)
+
+    def pinned(self, cid):
+        return plain(json.loads(self.con.execute("SELECT value FROM meta WHERE key = ?", (f"pin:{cid}",)).fetchone()[0])["body"])
+
+    def test_new_day_without_schedule(self):
+        self.add(1)
+        self.add(2, state="pending")
+        self.add(42)
+        yesterday = json.dumps({(DAY - timedelta(days=1)).date().isoformat(): TODAY})
+        self.con.execute("UPDATE users SET last_days = ? WHERE state = 'active'", (yesterday,))
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
+        self.con.commit()
+        self.site(empty=True)
+        self.run_at(0, 10)
+        self.assertEqual(self.texts(1), ["Привіт"])          # розсилка йде, про відсутній графік окремо не пишемо
+        self.assertIn("графіка немає на сайті ДТЕК", self.pinned(1))
+        self.assertIn("Графіків поки немає.", plain(self.row(1)["last_text"]))
+        self.assertEqual((self.row(2)["state"], self.row(2)["grp"]), ("active", "GPV33.1"))
+        self.assertTrue(any("Графіків поки немає." in t for t in self.texts(2)))
+        self.run_at(0, 20)
+        self.assertEqual(self.sent, [])
+        self.site(empty=False)
+        self.run_at(9, 0)
+        for cid in (1, 2):
+            self.assertEqual(len(self.texts(cid)), 1)
+            self.assertIn("З'явився графік на сьогодні", self.texts(cid)[0])
+        self.assertTrue(self.pinned(1).startswith("📌 Сьогодні, вівторок, 17.11 — без світла"))
+
+    def test_known_schedule_and_group_kept(self):
+        self.add(1)
+        self.run_at(9, 0)
+        before, pin_before = self.row(1), self.pinned(1)
+        self.con.execute("DELETE FROM meta WHERE key LIKE 'street:%'")   # вулицю час перепитати
+        self.houses = {"7": {"sub_type_reason": ["GPV1.1"]}}
+        self.site(empty=True)
+        self.run_at(9, 10)
+        self.assertEqual(self.sent, [])
+        self.assertEqual((self.row(1)["last_days"], self.row(1)["grp"]), (before["last_days"], "GPV33.1"))
+        self.assertEqual(self.pinned(1), pin_before)
+        self.site(empty=False)
+        self.run_at(9, 20)                                   # графік повернувся — тоді й про зміну групи
+        self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
+
+    def test_read_page_attempts(self):
+        ok, empty = {"fact": {"data": {"1": {}}}}, {"fact": None, "empty": True, "diag": {}}
+        broken = {"fact": None, "empty": False, "diag": {}}
+
+        class Page:
+            def __init__(self, *replies):
+                self.replies, self.allowed = list(replies), []
+
+            def evaluate(self, js, arg):
+                self.allowed.append(arg["allowEmpty"])
+                res = self.replies.pop(0)
+                if isinstance(res, Exception):
+                    raise res
+                return {"fact": {"data": []}} if res is empty and arg["allowEmpty"] else res
+            goto = wait_for_function = wait_for_timeout = lambda self, *a, **k: None
+
+        self.assertEqual(dtek_site.read_page(Page(empty, ok), []), ok)
+        self.assertEqual(dtek_site.read_page(Page(empty, empty, empty), []), {"fact": {"data": []}})
+        for replies in ((broken,) * 3, (RuntimeError("Timeout"), empty, empty), (empty, broken, empty)):
+            with self.assertRaises(RuntimeError):
+                dtek_site.read_page(Page(*replies), [])
+
+
 class EmergencyTest(unittest.TestCase):
     setUp, tearDown = CheckerTest.setUp, CheckerTest.tearDown
     add, run_at, texts = CheckerTest.add, CheckerTest.run_at, CheckerTest.texts

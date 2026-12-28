@@ -5,7 +5,7 @@ import json
 from config import URL, log, public_env
 
 FETCH_JS = r"""
-async ({streets}) => {
+async ({streets, allowEmpty}) => {
   const meta = n => document.querySelector(`meta[name="${n}"]`)?.content;
   const ajaxUrl = meta('ajaxUrl') || '/ua/ajax';
   const csrf = meta('csrf-token');
@@ -30,11 +30,14 @@ async ({streets}) => {
       .sort((a, b) => b.length - a.length)[0];
     banner = t || null;
   } catch (e) {}
-  if (!fact || !fact.data || !Object.keys(fact.data).length) {
+  const noData = !fact || !fact.data || !Object.keys(fact.data).length;
+  // сторінка справна (поля графіка на місці), але самого графіка ДТЕК ще не виклав
+  const empty = !!fact && noData && 'data' in fact && 'update' in fact;
+  if (noData && !(empty && allowEmpty)) {
     // сторінка без графіка — повертаємо діагностику, без запитів по вулицях
     let ds = null;
     try { ds = typeof DisconSchedule !== 'undefined' ? Object.keys(DisconSchedule) : null; } catch (e) {}
-    return {fact: null, diag: {title: document.title, url: location.href, disconKeys: ds,
+    return {fact: null, empty, diag: {title: document.title, url: location.href, disconKeys: ds,
             factKeys: fact ? Object.keys(fact) : null, htmlLen: document.documentElement.outerHTML.length}};
   }
   const houses = {};
@@ -63,6 +66,30 @@ async ({streets}) => {
 """
 
 
+def read_page(page, streets):
+    """Графік зі сторінки, до 3 спроб. Усі три рази сторінка справна, але без графіка — ДТЕК його ще не виклав:
+    повертаємо fact з порожнім data. Будь-який інший збій — помилка."""
+    last_err, empty_n = None, 0
+    for attempt in range(3):
+        try:
+            page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+            page.wait_for_function(
+                "() => document.querySelector('meta[name=\"ajaxUrl\"]') || window.DisconSchedule",
+                timeout=45000,
+            )
+            page.wait_for_timeout(1500)
+            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "allowEmpty": empty_n == 2})
+            if not res.get("fact"):
+                empty_n += bool(res.get("empty"))
+                raise RuntimeError(f"сторінка без графіка {json.dumps(res.get('diag'), ensure_ascii=False)}")
+            return res
+        except Exception as e:
+            last_err = e
+            log(f"Спроба {attempt + 1}: {str(e).splitlines()[0]}")
+            page.wait_for_timeout(10000)
+    raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")
+
+
 def fetch_site(streets):
     from playwright.sync_api import sync_playwright
 
@@ -83,24 +110,7 @@ def fetch_site(streets):
               f"(KHTML, like Gecko) Chrome/{browser.version} Safari/537.36")
         page = browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=ua).new_page()
         try:
-            last_err = None
-            for attempt in range(3):
-                try:
-                    page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-                    page.wait_for_function(
-                        "() => document.querySelector('meta[name=\"ajaxUrl\"]') || window.DisconSchedule",
-                        timeout=45000,
-                    )
-                    page.wait_for_timeout(1500)
-                    res = page.evaluate(FETCH_JS, {"streets": sorted(streets)})
-                    if not res.get("fact"):
-                        raise RuntimeError(f"сторінка без графіка {json.dumps(res.get('diag'), ensure_ascii=False)}")
-                    return res
-                except Exception as e:
-                    last_err = e
-                    log(f"Спроба {attempt + 1}: {str(e).splitlines()[0]}")
-                    page.wait_for_timeout(10000)
-            raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")
+            return read_page(page, streets)
         finally:
             browser.close()
 
