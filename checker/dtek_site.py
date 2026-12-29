@@ -1,6 +1,7 @@
 """Сайт ДТЕК: графік усіх груп, будинки вулиць, банер (Playwright)."""
 
 import json
+import re
 
 from config import URL, log, public_env
 
@@ -84,6 +85,27 @@ def page_info(page, response) -> dict:
     return {"status": response.status, **info}
 
 
+SHOWN_HEADERS = ("server", "via", "x-cdn", "content-type", "retry-after", "cf-mitigated")
+
+
+def mask(text) -> str:
+    """Журнал публічний: ховаємо IP-адреси й довгі ідентифікатори (номер запиту, ключі сеансу)."""
+    text = re.sub(r"\b\d{1,3}(?:\.\d{1,3}){3}\b|\b(?:[0-9a-fA-F]{1,4}:){3,7}[0-9a-fA-F:]*", "<ip>", text)
+    return re.sub(r"(?=[A-Za-z+-]*\d)[A-Za-z0-9+-]{16,}", "<id>", text)
+
+
+def refusal_details(response) -> str:
+    """Чим саме сайт відмовив: сервер, назви заголовків і cookie (без значень), код сторінки. Лише щоб зрозуміти причину."""
+    try:
+        headers = response.all_headers()
+        cookies = [c.split("=")[0].strip() for c in headers.get("set-cookie", "").split("\n") if c]
+        out = {"headers": {k: headers[k] for k in SHOWN_HEADERS if k in headers}, "names": sorted(headers),
+               "cookies": cookies, "html": response.text()[:2000]}
+    except Exception as e:
+        out = {"error": type(e).__name__}
+    return mask(json.dumps(out, ensure_ascii=False))
+
+
 def is_refusal(info) -> bool:
     return info["status"] in (403, 429) or (info.get("htmlLen", 10**6) < 5000 and not info.get("text"))
 
@@ -117,6 +139,7 @@ def read_page(page, streets, pending=()):
                 info = page_info(page, response)
                 log(f"Замість сторінки з графіком: {json.dumps(info, ensure_ascii=False)}")
                 if is_refusal(info):
+                    log(f"Сторінка-відмова: {refusal_details(response)}")
                     raise SiteRefused(f"сайт ДТЕК не пустив (HTTP {info['status']})")
             page.wait_for_timeout(10000)
     raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")

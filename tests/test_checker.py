@@ -856,6 +856,18 @@ class NoScheduleTest(unittest.TestCase):
             self.assertNotIsInstance(cm.exception, dtek_site.SiteRefused)
             self.assertEqual(page.visits, 3)
 
+    def test_refusal_details_masked(self):
+        class R:
+            all_headers = lambda self: {"server": "nginx", "x-iinfo": "секрет", "set-cookie": "sess_1=abc123; path=/\nvid=zzz"}
+            text = lambda self: ('<script src="/_Guard_Resource?k=719d34d31c8e3a6e6fffd425f7e032f3"></script>'
+                                 'IP 203.0.113.7, 2001:db8:0:1::5, id 1234567890123456789')
+        t = dtek_site.refusal_details(R())
+        for shown in ('"server": "nginx"', "x-iinfo", "sess_1", "vid", "/_Guard_Resource?k"):
+            self.assertIn(shown, t)
+        for hidden in ("секрет", "abc123", "zzz", "719d34", "203.0", "2001:", "123456"):
+            self.assertNotIn(hidden, t)
+        self.assertIn("error", dtek_site.refusal_details(object()))   # не прочиталася — перевірка не падає
+
     def test_site_refused(self):
         self.add(1)
         self.add(42)
