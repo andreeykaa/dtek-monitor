@@ -824,22 +824,79 @@ class NoScheduleTest(unittest.TestCase):
         self.assertEqual(back(7), [])                        # режим уже вимкнено
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 0)
 
-    def test_read_page_logs_unexpected_page(self):
+    def test_read_page_refused(self):
         logs = []
         patch("log", logs.append)
 
         class Page:
-            goto = lambda self, *a, **k: type("R", (), {"status": 403})()
             wait_for_timeout = lambda self, *a: None
+
+            def __init__(self, status, **info):
+                self.status, self.info, self.visits = status, info, 0
+
+            def goto(self, *a, **k):
+                self.visits += 1
+                return type("R", (), {"status": self.status})()
 
             def wait_for_function(self, *a, **k):
                 raise RuntimeError("Timeout 45000ms exceeded.")
 
             def evaluate(self, js):
-                return {"title": "Заглушка", "htmlLen": 12, "text": "Зачекайте"}
-        with self.assertRaises(RuntimeError):
-            dtek_site.read_page(Page(), [])
-        self.assertEqual(sum('"status": 403' in t and "Заглушка" in t for t in logs), 3)
+                return {"title": "", **self.info}
+        # відмова або порожня проміжна сторінка — одна спроба
+        for page in (Page(403, htmlLen=805, text=""), Page(200, htmlLen=916, text=""), Page(403, htmlLen=9000, text="Ні")):
+            with self.assertRaises(dtek_site.SiteRefused):
+                dtek_site.read_page(page, [])
+            self.assertEqual(page.visits, 1)
+        self.assertTrue(any('"status": 403' in t for t in logs))
+        # інше — звичайна помилка після трьох
+        for page in (Page(500, htmlLen=900, text="Помилка сервера"), Page(200, htmlLen=300_000, text="Щось інше")):
+            with self.assertRaises(RuntimeError) as cm:
+                dtek_site.read_page(page, [])
+            self.assertNotIsInstance(cm.exception, dtek_site.SiteRefused)
+            self.assertEqual(page.visits, 3)
+
+    def test_site_refused(self):
+        self.add(1)
+        self.add(42)
+        self.run_at(9, 0)
+        before, pin_before = self.row(1), self.pinned(1)
+        self.emergency(True)
+        full, visits = check.fetch_site, []
+
+        def refuse(streets, pending=()):
+            visits.append(1)
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+        patch("fetch_site", refuse)
+
+        def at(**kw):
+            self.run_gone(DAY + timedelta(**kw), check.BLOCK_GONE)   # тривога «сторожа» — і в аварійному режимі
+            return len(visits)
+        self.assertEqual([at(hours=9, minutes=m, seconds=s) for m, s in ((10, 30), (20, 30), (30, 30), (40, 25), (50, 30))],
+                         [1, 1, 1, 2, 2])                    # раз на 30 хв
+        self.assertEqual((self.row(1)["last_text"], self.pinned(1)[-200:]), (before["last_text"], pin_before[-200:]))
+        # розсилка йде; адреса в тому самому будинку підтверджується, інша чекає
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
+        self.add(2, state="pending")
+        self.add(3, state="pending", house="9")
+        at(hours=9, minutes=55)
+        self.assertEqual(self.texts(1), ["Привіт"])
+        self.assertEqual((self.row(2)["state"], self.row(3)["state"]), ("active", "pending"))
+        # нова доба: не кажемо, що графіка немає на сайті, — ми цього не знаємо
+        at(days=1, minutes=10)
+        self.assertEqual(self.texts(1), [])
+        self.assertIn("📌 Сьогодні, середа, 18.11 — графік поки недоступний", self.pinned(1))
+        self.assertIn("Не вдається отримати графік із сайту ДТЕК. Надішлю, щойно він з'явиться.", plain(self.row(1)["last_text"]))
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 0)
+        # пустив — одразу звичний ритм
+        patch("fetch_site", lambda streets, pending=(): visits.append(1) or full(streets))
+        n = len(visits)
+        for i, m in enumerate((40, 50), 1):
+            FrozenDT.NOW = DAY + timedelta(days=1, minutes=m)
+            self.assertEqual(check.main(), 0)
+            self.assertEqual(len(visits), n + i)
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_refused'").fetchone()[0], 0)
+        self.assertEqual(self.row(3)["state"], "active" if "9" in self.houses else "awaiting_house")
 
     def test_only_new_addresses_asked_as_pending(self):
         self.add(1)

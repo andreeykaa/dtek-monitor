@@ -69,20 +69,29 @@ async ({streets, pending, allowEmpty, allowGone}) => {
 """
 
 
-def page_info(page, response) -> str:
+class SiteRefused(RuntimeError):
+    """Сайт не пустив: відмова (403) або проміжна сторінка від напливу людей, яка так і не змінилася на справжню.
+    Обходити її не намагаємося — звертаємося рідше (REFUSED_PAUSE у check.py)."""
+
+
+def page_info(page, response) -> dict:
     """Що сайт віддав замість потрібної сторінки (вона публічна) — для журналу."""
     try:
         info = page.evaluate("() => ({title: document.title, htmlLen: document.documentElement.outerHTML.length, "
                              "text: (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200)})")
-        return json.dumps({"status": response.status if response else None, **info}, ensure_ascii=False)
     except Exception as e:
-        return f"невідомо ({type(e).__name__})"
+        info = {"error": type(e).__name__}
+    return {"status": response.status, **info}
+
+
+def is_refusal(info) -> bool:
+    return info["status"] in (403, 429) or (info.get("htmlLen", 10**6) < 5000 and not info.get("text"))
 
 
 def read_page(page, streets, pending=()):
     """Графік зі сторінки, до 3 спроб. Усі три рази сторінка справна, але без графіка — ДТЕК його ще не виклав:
     повертаємо fact з порожнім data. Усі три рази немає самого блоку графіка — так само, ще й gone=True.
-    Будь-який інший збій — помилка."""
+    Сайт не пустив — одразу SiteRefused, без повторів. Будь-який інший збій — помилка."""
     last_err, empty_n, gone_n = None, 0, 0
     for attempt in range(3):
         response = loaded = None
@@ -105,7 +114,10 @@ def read_page(page, streets, pending=()):
             last_err = e
             log(f"Спроба {attempt + 1}: {str(e).splitlines()[0]}")
             if response and not loaded:
-                log(f"Замість сторінки з графіком: {page_info(page, response)}")
+                info = page_info(page, response)
+                log(f"Замість сторінки з графіком: {json.dumps(info, ensure_ascii=False)}")
+                if is_refusal(info):
+                    raise SiteRefused(f"сайт ДТЕК не пустив (HTTP {info['status']})")
             page.wait_for_timeout(10000)
     raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")
 

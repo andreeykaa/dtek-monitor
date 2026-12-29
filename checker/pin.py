@@ -17,14 +17,14 @@ def pin_eligible(cid) -> bool:
     return PIN_ALL or (ADMIN_ID and str(cid) == ADMIN_ID)
 
 
-def pin_body(u, days, emergency=False):
+def pin_body(u, days, emergency=False, refused=False):
     """Текст закріпленого повідомлення без рядка «Оновлено ДТЕК» (за ним вирішуємо, чи редагувати)."""
     (d0, _), (d1, _) = today_tomorrow()
     today = days.get(d0)
     dt = date.fromisoformat(d0)
     when = f"Сьогодні, {WEEKDAYS_FULL[dt.weekday()]}, {dt:%d.%m}"
     if today is None:
-        head = f"{when} — графіка немає на сайті ДТЕК"
+        head = f"{when} — " + ("графік поки недоступний" if refused else "графіка немає на сайті ДТЕК")
     else:
         offs = describe(today)
         head = f"{when} — відключень немає ✅" if offs == "відключень немає" else f"{when} — без світла: {offs}"
@@ -65,14 +65,14 @@ def pin_one(cid, body, update, state):
     return {"id": mid, "body": body}
 
 
-def pin_all(db, jobs: dict, update, emergency=False):
+def pin_all(db, jobs: dict, update, emergency=False, refused=False):
     """jobs: {chat_id: (user_row, days)}. Оновлює лише ті закріплені, де змінився графік (або день, або аварійний режим)."""
     if not jobs:
         return 0
     states = {r["key"][4:]: json.loads(r["value"]) for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'pin:%'")}
     todo = {}
     for cid, (u, days) in jobs.items():
-        body = pin_body(u, days, emergency)
+        body = pin_body(u, days, emergency, refused)
         st = states.get(str(cid))
         if not st or st.get("body") != body:
             todo[cid] = (body, st)

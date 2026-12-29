@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, QUIET_UNTIL, log, anon
 from d1 import D1, ensure_writable
 from telegram import main_keyboard, send_all
-from dtek_site import fetch_site, flatten_streets
+from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from address import find_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
@@ -66,7 +66,30 @@ def apply_updates(db, updates: list):
             size += n
 
 
-BLOCK_GONE = 3  # код main(): блоку графіка на сторінці немає, а режим не аварійний — «сторож» має підняти тривогу
+BLOCK_GONE = 3  # код main(): сайт не пускає або блоку графіка немає не в аварійному режимі — «сторож» має підняти тривогу
+
+
+REFUSED_PAUSE = timedelta(minutes=27)  # сайт не пустив — наступна спроба за 30 хв (перевірки щодесять, із запасом)
+
+
+def read_site(db, query, pending_streets, refused_at, now):
+    """-> (дані сайту, чи сайт не пускає). Не пускає — meta site_refused = час останньої спроби: сайт чіпаємо
+    раз на 30 хв і працюємо з останнім відомим графіком."""
+    nothing = {"fact": {"data": {}, "update": ""}, "gone": True}
+    if refused_at and now - datetime.fromisoformat(refused_at) < REFUSED_PAUSE:
+        log("⚠️ Сайт ДТЕК не пускає — цього разу до нього не звертаємося")
+        return nothing, True
+    try:
+        site = fetch_site(query, pending_streets)
+    except SiteRefused as e:
+        log(f"⚠️ {e} — наступна спроба за 30 хв, працюємо з останнім відомим графіком")
+        db.q("INSERT INTO meta (key, value) VALUES ('site_refused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             now.isoformat(timespec="seconds"))
+        return nothing, True
+    if refused_at:
+        log("Сайт ДТЕК знову пускає")
+        db.q("DELETE FROM meta WHERE key = 'site_refused'")
+    return site, False
 
 
 def known_schedules(users) -> dict:
@@ -101,10 +124,9 @@ def last_update(users) -> str:
     return ""
 
 
-def streets_to_ask(db, users, fixes, now) -> set:
+def streets_to_ask(checked, users, fixes, now) -> set:
     """Які вулиці питати в ДТЕК: нові адреси + кілька найдавніше перевірених (раптом змінилась група).
     Для решти активних беремо збережену групу — графік усіх груп і так є на сторінці."""
-    checked = {r["key"][7:]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%'")}
     need = {u["street"] for u in users if u["state"] == "pending" or not u["grp"]}
     need |= {k.split("|", 1)[0] for k in fixes}  # будинки з ручною групою — щоразу звіряємо з сайтом
     stale = sorted(
@@ -115,7 +137,7 @@ def streets_to_ask(db, users, fixes, now) -> set:
     return need | set(stale[:REFRESH_PER_RUN])
 
 
-def confirm_address(u, resp, days_of, update, fixes, kb, sv_target, note=None):
+def confirm_address(u, resp, days_of, update, fixes, kb, sv_target, note=None, refused=False):
     """Нова адреса: чи є такий будинок на сайті ДТЕК.
     -> (зміни для users, повідомлення, графік, чи познайомили зі Світлоботом)"""
     street, house = u["street"], u["house"]
@@ -141,11 +163,11 @@ def confirm_address(u, resp, days_of, update, fixes, kb, sv_target, note=None):
                       "тому графік відстежити не вийде.", kb)], days, False
 
     row = {**u, "house": key, "grp": grp}
-    new["last_text"] = status_text(row, days, update)  # без позначки: на кнопці «Графік» її додає воркер
+    new["last_text"] = status_text(row, days, update, refused=refused)  # без позначки: на кнопці «Графік» її додає воркер
     msgs = [(f"✅ <b>Адресу підтверджено!</b>\n📍 {html.escape(street)}, {html.escape(key)} · "
              f"група {html.escape(group_name(grp))}\n\n"
              "🔔 Я напишу, коли графік на сьогодні зміниться або з'явиться графік на завтра.", kb),
-            (status_text(row, days, update, note), kb)]
+            (status_text(row, days, update, note, refused), kb)]
     if u["warn"] is None:  # перша реєстрація — один раз пропонуємо попередження
         msgs.append((OFFER_TEXT, OFFER_KEYBOARD))
         new["warn"] = 0
@@ -184,18 +206,20 @@ def main() -> int:
 
     now = datetime.now(KYIV)
     fixes = group_fixes(db)
-    query = streets_to_ask(db, users, fixes, now)
+    marks = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%' OR key = 'site_refused'")}
+    refused_at = marks.pop("site_refused", None)
+    query = streets_to_ask({k[7:]: v for k, v in marks.items()}, users, fixes, now)
     log(f"Користувачів: {len(users)} (нових адрес: {len(pending)}), запитів вулиць до ДТЕК: {len(query)}")
 
-    site = fetch_site(query, {u["street"] for u in pending})
+    site, refused = read_site(db, query, {u["street"] for u in pending}, refused_at, now)
     fact = site.get("fact") or {}
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
     no_schedule = not fact.get("data")  # сторінка справна, але графіка ДТЕК ще не виклав
     gone = bool(site.get("gone"))
-    if gone:
+    if gone and not refused:
         log("⚠️ На сторінці ДТЕК немає блоку графіка й пошуку адреси — працюємо з останнім відомим графіком")
-    elif no_schedule:
+    elif no_schedule and not refused:
         log("Графіка на сайті ДТЕК поки немає — працюємо без нього")
     update = fact.get("update") or last_update(users)
     houses_by_street = {s: r for s, r in (site.get("houses") or {}).items() if not r.get("error")}
@@ -207,7 +231,7 @@ def main() -> int:
     streets = flatten_streets(site.get("allStreets"))
     if streets:
         sync_streets(db, streets)
-    else:
+    elif not refused:
         log("⚠️ Список вулиць на сторінці не знайдено")
 
     emergency, bc_raw, banner_raw, was_gone = state_from_db(db)
@@ -252,7 +276,7 @@ def main() -> int:
                 resp = house_without_block(u, resp, users)
             if resp is None:
                 continue  # помилка запиту — спробуємо наступного разу
-            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, fixes, kbs[cid], sv_target, note)
+            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, fixes, kbs[cid], sv_target, note, refused)
             upd(u, **new)
             if new["state"] == "active":
                 log(f"{anon(cid)}: адресу підтверджено ({group_name(new['grp']) or 'без групи'})")
@@ -301,7 +325,7 @@ def main() -> int:
             titles = [f"Змінилась група ({group_name(u['grp'])} → {group_name(grp)})"]
             blocks = [day_html(d, label, days[d]) for d, label in today_tomorrow() if d in days]
 
-        text = status_text({**u, "grp": grp}, days, update)
+        text = status_text({**u, "grp": grp}, days, update, refused=refused)
         if pin_eligible(cid):
             pin_jobs[cid] = ({**u, "grp": grp}, days)
         if blocks:
@@ -354,7 +378,7 @@ def main() -> int:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
     try:
         jobs = {c: j for c, j in pin_jobs.items() if results.get(c) in (None, "ok")}
-        pinned_n = pin_all(db, jobs, update, bool(emergency))
+        pinned_n = pin_all(db, jobs, update, bool(emergency), refused)
         if pinned_n:
             log(f"Закріплений графік оновлено: {pinned_n}")
     except Exception as e:  # закріплене повідомлення ніколи не має ламати основну перевірку
@@ -371,7 +395,7 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
-        site_back_watch(db, gone, not no_schedule, was_gone, emergency)
+        site_back_watch(db, gone and not refused, not no_schedule, was_gone, emergency)
     except Exception as e:
         log(f"Стан сайту: помилка {type(e).__name__}: {e}")
 
@@ -389,7 +413,7 @@ def main() -> int:
     ok = sum(st == "ok" for st in results.values())
     log(f"Готово за {time.monotonic() - started:.0f} с. Надіслано: {ok} користувачам "
         f"(попереджень: {warned_n}{f', пропущено за Світлоботом: {skipped_n}' if skipped_n else ''}), оновлено записів: {len(updates)}. Оновлено ДТЕК: {update}")
-    return BLOCK_GONE if gone and not emergency else 0  # в аварійному режимі ДТЕК прибирає графік навмисно
+    return BLOCK_GONE if refused or (gone and not emergency) else 0  # в аварійному режимі ДТЕК прибирає графік навмисно
 
 
 def hc_ping(suffix="", body=""):
