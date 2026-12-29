@@ -768,7 +768,7 @@ class NoScheduleTest(unittest.TestCase):
         self.emergency(True)                                 # екстрені — графік прибрали навмисно, тривога зайва
         self.run_gone(DAY + timedelta(days=1, minutes=10), 0)
         self.assertEqual(self.texts(1), [])
-        self.assertIn("графіка немає на сайті ДТЕК", self.pinned(1))
+        self.assertIn("Графіка на сьогодні немає на сайті ДТЕК", self.pinned(1))
         self.assertIn("Графіків поки немає.", plain(self.row(1)["last_text"]))
 
     def test_block_gone_new_address(self):
@@ -879,7 +879,9 @@ class NoScheduleTest(unittest.TestCase):
             self.assertIn("ще не опубліковано", t)
             return t.replace("ще не опубліковано", "поки недоступний")
         self.assertEqual(self.row(1)["last_text"], changed(before["last_text"]))
-        self.assertTrue(self.pinned(1).endswith(changed(pin_before)))
+        def inside(t):                                       # без перших двох рядків (плашка й адреса)
+            return t.split("\n", 2)[2]
+        self.assertEqual(inside(self.pinned(1)), inside(changed(pin_before)))
         # розсилка йде; адреса в тому самому будинку підтверджується, інша чекає
         self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
         self.add(2, state="pending")
@@ -890,7 +892,8 @@ class NoScheduleTest(unittest.TestCase):
         # нова доба: не кажемо, що графіка немає на сайті, — ми цього не знаємо
         at(days=1, minutes=10)
         self.assertEqual(self.texts(1), [])
-        self.assertIn("📌 Сьогодні, середа, 18.11 — графік поки недоступний", self.pinned(1))
+        self.assertRegex(self.pinned(1), r"^🚨 Екстрені відключення тривають, графік поки не діє\n📍 [^\n]+\n\n"
+                                         r"Графік на сьогодні поки недоступний$")
         self.assertIn("Не вдається отримати графік із сайту ДТЕК. Надішлю, щойно він з'явиться.", plain(self.row(1)["last_text"]))
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 0)
         # пустив — одразу звичний ритм
@@ -902,6 +905,29 @@ class NoScheduleTest(unittest.TestCase):
             self.assertEqual(len(visits), n + i)
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_refused'").fetchone()[0], 0)
         self.assertEqual(self.row(3)["state"], "active" if "9" in self.houses else "awaiting_house")
+
+    def test_pin_in_emergency(self):
+        u = {"street": "вул. Хрещатик", "house": "7", "grp": "GPV33.1"}
+        FrozenDT.NOW = DAY + timedelta(hours=9)
+        d0, d1 = DAY.date().isoformat(), (DAY + timedelta(days=1)).date().isoformat()
+        note = "🚨 <b>Позначка</b>"
+
+        def parts(days, refused=False, note=note):
+            return plain(pin.pin_body(u, days, note, refused)).split("\n\n")
+        top = "🚨 Позначка\n📍 вул. Хрещатик, 7 · група 33"
+        both = parts({d0: TODAY, d1: ["yes"] * 24})
+        self.assertEqual(both[0], top)
+        self.assertTrue(both[1].startswith("📅 Сьогодні, вт 17.11"))
+        self.assertEqual(both[2], "📅 Завтра, ср 18.11\n✅ Відключень немає")
+        self.assertEqual(parts({d0: TODAY})[2], "Графік на завтра ще не опубліковано")
+        self.assertEqual(parts({d0: TODAY}, refused=True)[2], "Графік на завтра поки недоступний")
+        self.assertEqual(parts({}), [top, "Графіка на сьогодні немає на сайті ДТЕК"])
+        self.assertEqual(parts({}, refused=True), [top, "Графік на сьогодні поки недоступний"])
+        self.assertEqual(parts({d1: ["yes"] * 24})[1:], ["Графіка на сьогодні немає на сайті ДТЕК", both[2]])
+        # режим вимкнено — звичний вигляд
+        self.assertTrue(parts({d0: TODAY}, note=None)[0].startswith("📌 Сьогодні, вівторок, 17.11 — без світла: "))
+        self.assertEqual(parts({}, refused=True, note=None),
+                         ["📌 Сьогодні, вівторок, 17.11 — графік поки недоступний\n📍 вул. Хрещатик, 7 · група 33"])
 
     def test_only_new_addresses_asked_as_pending(self):
         self.add(1)
@@ -962,7 +988,8 @@ class EmergencyTest(unittest.TestCase):
         self.meta("emergency", {"at": "2026-11-17T10:00:00Z"})
         self.run_at(12, 35)                                  # о 13:00 за графіком вимкнення
         self.assertEqual(self.texts(1), [])
-        self.assertTrue(self.pinned(1).startswith("🚨 Графіки тимчасово не діють\n\n📌 Сьогодні"))
+        self.assertRegex(self.pinned(1), r"^🚨 Екстрені відключення тривають, графік поки не діє\n📍 [^\n]+\n\n📅 Сьогодні")
+        self.assertNotIn("📌", self.pinned(1))
         self.off()
         self.run_at(12, 45)                                  # режим вимкнено — усе повертається
         self.assertEqual(len(self.texts(1)), 1)

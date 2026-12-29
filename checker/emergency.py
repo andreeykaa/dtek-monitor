@@ -6,7 +6,7 @@ from config import ADMIN_ID, log
 from schedule import now_status
 from telegram import tg_send
 
-EMERGENCY_MARK = "🚨 <b>Графіки тимчасово не діють</b>"  # перший рядок закріпленого графіка
+EMERGENCY_MARK = "🚨 <b>Графіки тимчасово не діють</b>"  # не екстрені: аварія, атака
 
 
 SCHEDULE_NOTE = "🚨 <b>Екстрені відключення тривають, графік поки не діє</b>"

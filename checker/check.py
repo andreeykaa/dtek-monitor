@@ -378,7 +378,7 @@ def main() -> int:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
     try:
         jobs = {c: j for c, j in pin_jobs.items() if results.get(c) in (None, "ok")}
-        pinned_n = pin_all(db, jobs, update, bool(emergency), refused)
+        pinned_n = pin_all(db, jobs, update, note, refused)
         if pinned_n:
             log(f"Закріплений графік оновлено: {pinned_n}")
     except Exception as e:  # закріплене повідомлення ніколи не має ламати основну перевірку
