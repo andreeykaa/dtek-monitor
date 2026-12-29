@@ -187,7 +187,7 @@ def main() -> int:
     query = streets_to_ask(db, users, fixes, now)
     log(f"Користувачів: {len(users)} (нових адрес: {len(pending)}), запитів вулиць до ДТЕК: {len(query)}")
 
-    site = fetch_site(query)
+    site = fetch_site(query, {u["street"] for u in pending})
     fact = site.get("fact") or {}
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")

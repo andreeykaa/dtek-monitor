@@ -5,7 +5,7 @@ import json
 from config import URL, log, public_env
 
 FETCH_JS = r"""
-async ({streets, allowEmpty, allowGone}) => {
+async ({streets, pending, allowEmpty, allowGone}) => {
   const meta = n => document.querySelector(`meta[name="${n}"]`)?.content;
   const ajaxUrl = meta('ajaxUrl') || '/ua/ajax';
   const csrf = meta('csrf-token');
@@ -43,7 +43,7 @@ async ({streets, allowEmpty, allowGone}) => {
             factKeys: fact ? Object.keys(fact) : null, htmlLen: document.documentElement.outerHTML.length}};
   }
   const houses = {};
-  const queue = [...streets];
+  const queue = [...(noData ? pending : streets)];  // без графіка групи не оновлюємо — питаємо лише нові адреси
   const worker = async () => { while (queue.length) { const street = queue.shift();
     const body = new URLSearchParams();
     body.append('data[0][name]', 'street');
@@ -69,20 +69,32 @@ async ({streets, allowEmpty, allowGone}) => {
 """
 
 
-def read_page(page, streets):
+def page_info(page, response) -> str:
+    """Що сайт віддав замість потрібної сторінки (вона публічна) — для журналу."""
+    try:
+        info = page.evaluate("() => ({title: document.title, htmlLen: document.documentElement.outerHTML.length, "
+                             "text: (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 200)})")
+        return json.dumps({"status": response.status if response else None, **info}, ensure_ascii=False)
+    except Exception as e:
+        return f"невідомо ({type(e).__name__})"
+
+
+def read_page(page, streets, pending=()):
     """Графік зі сторінки, до 3 спроб. Усі три рази сторінка справна, але без графіка — ДТЕК його ще не виклав:
     повертаємо fact з порожнім data. Усі три рази немає самого блоку графіка — так само, ще й gone=True.
     Будь-який інший збій — помилка."""
     last_err, empty_n, gone_n = None, 0, 0
     for attempt in range(3):
+        response = loaded = None
         try:
-            page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+            response = page.goto(URL, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_function(
                 "() => document.querySelector('meta[name=\"ajaxUrl\"]') || window.DisconSchedule",
                 timeout=45000,
             )
+            loaded = True
             page.wait_for_timeout(1500)
-            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "allowEmpty": empty_n == 2,
+            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "pending": sorted(pending), "allowEmpty": empty_n == 2,
                                            "allowGone": gone_n == 2})
             if not res.get("fact"):
                 empty_n += bool(res.get("empty"))
@@ -92,11 +104,14 @@ def read_page(page, streets):
         except Exception as e:
             last_err = e
             log(f"Спроба {attempt + 1}: {str(e).splitlines()[0]}")
+            if response and not loaded:
+                log(f"Замість сторінки з графіком: {page_info(page, response)}")
             page.wait_for_timeout(10000)
     raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")
 
 
-def fetch_site(streets):
+def fetch_site(streets, pending=()):
+    """streets — вулиці, які треба перепитати; pending — з них вулиці нових адрес (лише їх питаємо, коли графіка немає)."""
     from playwright.sync_api import sync_playwright
 
     with sync_playwright() as p:
@@ -116,7 +131,7 @@ def fetch_site(streets):
               f"(KHTML, like Gecko) Chrome/{browser.version} Safari/537.36")
         page = browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=ua).new_page()
         try:
-            return read_page(page, streets)
+            return read_page(page, streets, pending)
         finally:
             browser.close()
 

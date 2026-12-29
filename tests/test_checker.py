@@ -90,7 +90,7 @@ class CheckerTest(unittest.TestCase):
             self.sent.append({"cid": cid, "text": plain(text), "kb": keyboard, "silent": silent})
             return self.fail_for.get(cid, "ok")
 
-        def fake_site(streets):
+        def fake_site(streets, pending=()):
             ts0, ts1 = int(DAY.timestamp()), int((DAY + timedelta(days=1)).timestamp())
             data = {str(ts0): {"GPV33.1": {str(i + 1): v for i, v in enumerate(self.today)},
                                "GPV1.1": {str(i + 1): v for i, v in enumerate(["yes"] * 24)}}}
@@ -685,7 +685,7 @@ class NoScheduleTest(unittest.TestCase):
         if not hasattr(self, "full"):
             self.full = check.fetch_site
 
-        def fake(streets):
+        def fake(streets, pending=()):
             res = self.full(streets)
             if empty:
                 res["fact"]["data"] = []                     # порожній масив PHP
@@ -735,7 +735,7 @@ class NoScheduleTest(unittest.TestCase):
         self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
 
     def block_gone(self, houses=None):
-        patch("fetch_site", lambda streets: {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None,
+        patch("fetch_site", lambda streets, pending=(): {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None,
                                              "houses": houses or {s: {"error": "HTTP 404: x"} for s in streets}})
 
     def run_gone(self, now, code):
@@ -813,7 +813,7 @@ class NoScheduleTest(unittest.TestCase):
         self.block_gone()
         self.run_gone(DAY + timedelta(hours=9, minutes=2), 0)
         # блок є, але ще порожній
-        patch("fetch_site", lambda s: {**full(s), "fact": {"data": [], "update": ""}})
+        patch("fetch_site", lambda s, pending=(): {**full(s), "fact": {"data": [], "update": ""}})
         self.run_at(9, 3)
         self.assertEqual(self.sent, [])
         self.assertEqual(len(back(4)), 1)
@@ -823,6 +823,31 @@ class NoScheduleTest(unittest.TestCase):
         self.emergency(False)
         self.assertEqual(back(7), [])                        # режим уже вимкнено
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 0)
+
+    def test_read_page_logs_unexpected_page(self):
+        logs = []
+        patch("log", logs.append)
+
+        class Page:
+            goto = lambda self, *a, **k: type("R", (), {"status": 403})()
+            wait_for_timeout = lambda self, *a: None
+
+            def wait_for_function(self, *a, **k):
+                raise RuntimeError("Timeout 45000ms exceeded.")
+
+            def evaluate(self, js):
+                return {"title": "Заглушка", "htmlLen": 12, "text": "Зачекайте"}
+        with self.assertRaises(RuntimeError):
+            dtek_site.read_page(Page(), [])
+        self.assertEqual(sum('"status": 403' in t and "Заглушка" in t for t in logs), 3)
+
+    def test_only_new_addresses_asked_as_pending(self):
+        self.add(1)
+        self.con.execute("INSERT INTO users (chat_id, state, street, house) VALUES (2, 'pending', 'вул. Хрещатик', '7')")
+        asked, full = [], check.fetch_site
+        patch("fetch_site", lambda streets, pending=(): asked.append((set(streets), set(pending))) or full(streets))
+        self.run_at(9, 0)
+        self.assertEqual(asked, [({"просп. Зразківський", "вул. Хрещатик"}, {"вул. Хрещатик"})])
 
     def test_read_page_attempts(self):
         ok, empty = {"fact": {"data": {"1": {}}}}, {"fact": None, "empty": True, "diag": {}}
@@ -951,7 +976,7 @@ class PauseTest(unittest.TestCase):
         CheckerTest.setUp(self)
         self.patches["PAUSED"] = config.PAUSED
         patch("PAUSED", True)
-        patch("fetch_site", lambda streets: self.fail("на паузі сайт ДТЕК не читаємо"))
+        patch("fetch_site", lambda streets, pending=(): self.fail("на паузі сайт ДТЕК не читаємо"))
 
     def test_pause_only_broadcast(self):
         self.add(1)
