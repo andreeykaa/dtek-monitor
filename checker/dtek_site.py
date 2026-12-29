@@ -110,9 +110,10 @@ def is_refusal(info) -> bool:
     return info["status"] in (403, 429) or (info.get("htmlLen", 10**6) < 5000 and not info.get("text"))
 
 
-def read_page(page, streets, pending=()):
+def read_page(page, streets, pending=(), known_empty=False):
     """Графік зі сторінки, до 3 спроб. Усі три рази сторінка справна, але без графіка — ДТЕК його ще не виклав:
     повертаємо fact з порожнім data. Усі три рази немає самого блоку графіка — так само, ще й gone=True.
+    known_empty — графіка не було й минулої перевірки: віримо з першого разу, щоб не відкривати сторінку тричі.
     Сайт не пустив — одразу SiteRefused, без повторів. Будь-який інший збій — помилка."""
     last_err, empty_n, gone_n = None, 0, 0
     for attempt in range(3):
@@ -125,8 +126,8 @@ def read_page(page, streets, pending=()):
             )
             loaded = True
             page.wait_for_timeout(1500)
-            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "pending": sorted(pending), "allowEmpty": empty_n == 2,
-                                           "allowGone": gone_n == 2})
+            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "pending": sorted(pending), "allowEmpty": known_empty or empty_n == 2,
+                                           "allowGone": known_empty or gone_n == 2})
             if not res.get("fact"):
                 empty_n += bool(res.get("empty"))
                 gone_n += bool(res.get("gone"))
@@ -145,7 +146,7 @@ def read_page(page, streets, pending=()):
     raise RuntimeError(f"Сайт ДТЕК не віддав графік після 3 спроб: {str(last_err).splitlines()[0]}")
 
 
-def fetch_site(streets, pending=()):
+def fetch_site(streets, pending=(), known_empty=False):
     """streets — вулиці, які треба перепитати; pending — з них вулиці нових адрес (лише їх питаємо, коли графіка немає)."""
     from playwright.sync_api import sync_playwright
 
@@ -166,7 +167,7 @@ def fetch_site(streets, pending=()):
               f"(KHTML, like Gecko) Chrome/{browser.version} Safari/537.36")
         page = browser.new_context(locale="uk-UA", timezone_id="Europe/Kyiv", user_agent=ua).new_page()
         try:
-            return read_page(page, streets, pending)
+            return read_page(page, streets, pending, known_empty)
         finally:
             browser.close()
 

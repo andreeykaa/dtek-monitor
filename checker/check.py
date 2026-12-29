@@ -72,15 +72,16 @@ BLOCK_GONE = 3  # код main(): сайт не пускає або блоку г
 REFUSED_PAUSE = timedelta(minutes=27)  # сайт не пустив — наступна спроба за 30 хв (перевірки щодесять, із запасом)
 
 
-def read_site(db, query, pending_streets, refused_at, now):
+def read_site(db, query, pending_streets, refused_at, known_empty, now):
     """-> (дані сайту, чи сайт не пускає). Не пускає — meta site_refused = час останньої спроби: сайт чіпаємо
-    раз на 30 хв і працюємо з останнім відомим графіком."""
+    раз на 30 хв і працюємо з останнім відомим графіком. known_empty (meta site_empty) — минулого разу графіка
+    на сайті не було: тоді одне відкриття сторінки замість трьох."""
     nothing = {"fact": {"data": {}, "update": ""}, "gone": True}
     if refused_at and not TRY_SITE and now - datetime.fromisoformat(refused_at) < REFUSED_PAUSE:
         log("⚠️ Сайт ДТЕК не пускає — цього разу до нього не звертаємося")
         return nothing, True
     try:
-        site = fetch_site(query, pending_streets)
+        site = fetch_site(query, pending_streets, known_empty)
     except SiteRefused as e:
         log(f"⚠️ {e} — наступна спроба за 30 хв, працюємо з останнім відомим графіком")
         db.q("INSERT INTO meta (key, value) VALUES ('site_refused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -89,6 +90,11 @@ def read_site(db, query, pending_streets, refused_at, now):
     if refused_at:
         log("Сайт ДТЕК знову пускає")
         db.q("DELETE FROM meta WHERE key = 'site_refused'")
+    empty = not site["fact"].get("data")
+    if empty and not known_empty:
+        db.q("INSERT INTO meta (key, value) VALUES ('site_empty', '1') ON CONFLICT(key) DO UPDATE SET value = '1'")
+    elif known_empty and not empty:
+        db.q("DELETE FROM meta WHERE key = 'site_empty'")
     return site, False
 
 
@@ -206,12 +212,12 @@ def main() -> int:
 
     now = datetime.now(KYIV)
     fixes = group_fixes(db)
-    marks = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%' OR key = 'site_refused'")}
-    refused_at = marks.pop("site_refused", None)
+    marks = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%' OR key IN ('site_refused', 'site_empty')")}
+    refused_at, known_empty = marks.pop("site_refused", None), bool(marks.pop("site_empty", None))
     query = streets_to_ask({k[7:]: v for k, v in marks.items()}, users, fixes, now)
     log(f"Користувачів: {len(users)} (нових адрес: {len(pending)}), запитів вулиць до ДТЕК: {len(query)}")
 
-    site, refused = read_site(db, query, {u["street"] for u in pending}, refused_at, now)
+    site, refused = read_site(db, query, {u["street"] for u in pending}, refused_at, known_empty, now)
     fact = site.get("fact") or {}
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")

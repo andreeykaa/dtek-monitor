@@ -90,7 +90,7 @@ class CheckerTest(unittest.TestCase):
             self.sent.append({"cid": cid, "text": plain(text), "kb": keyboard, "silent": silent})
             return self.fail_for.get(cid, "ok")
 
-        def fake_site(streets, pending=()):
+        def fake_site(streets, pending=(), known_empty=False):
             ts0, ts1 = int(DAY.timestamp()), int((DAY + timedelta(days=1)).timestamp())
             data = {str(ts0): {"GPV33.1": {str(i + 1): v for i, v in enumerate(self.today)},
                                "GPV1.1": {str(i + 1): v for i, v in enumerate(["yes"] * 24)}}}
@@ -685,7 +685,7 @@ class NoScheduleTest(unittest.TestCase):
         if not hasattr(self, "full"):
             self.full = check.fetch_site
 
-        def fake(streets, pending=()):
+        def fake(streets, pending=(), known_empty=False):
             res = self.full(streets)
             if empty:
                 res["fact"]["data"] = []                     # порожній масив PHP
@@ -735,7 +735,7 @@ class NoScheduleTest(unittest.TestCase):
         self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
 
     def block_gone(self, houses=None):
-        patch("fetch_site", lambda streets, pending=(): {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None,
+        patch("fetch_site", lambda streets, pending=(), known_empty=False: {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None,
                                              "houses": houses or {s: {"error": "HTTP 404: x"} for s in streets}})
 
     def run_gone(self, now, code):
@@ -813,7 +813,7 @@ class NoScheduleTest(unittest.TestCase):
         self.block_gone()
         self.run_gone(DAY + timedelta(hours=9, minutes=2), 0)
         # блок є, але ще порожній
-        patch("fetch_site", lambda s, pending=(): {**full(s), "fact": {"data": [], "update": ""}})
+        patch("fetch_site", lambda s, pending=(), known_empty=False: {**full(s), "fact": {"data": [], "update": ""}})
         self.run_at(9, 3)
         self.assertEqual(self.sent, [])
         self.assertEqual(len(back(4)), 1)
@@ -876,7 +876,7 @@ class NoScheduleTest(unittest.TestCase):
         self.emergency(True)
         full, visits = check.fetch_site, []
 
-        def refuse(streets, pending=()):
+        def refuse(streets, pending=(), known_empty=False):
             visits.append(1)
             raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
         patch("fetch_site", refuse)
@@ -913,7 +913,7 @@ class NoScheduleTest(unittest.TestCase):
         self.assertIn("Не вдається отримати графік із сайту ДТЕК. Надішлю, щойно він з'явиться.", plain(self.row(1)["last_text"]))
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 0)
         # пустив — одразу звичний ритм
-        patch("fetch_site", lambda streets, pending=(): visits.append(1) or full(streets))
+        patch("fetch_site", lambda streets, pending=(), known_empty=False: visits.append(1) or full(streets))
         n = len(visits)
         for i, m in enumerate((40, 50), 1):
             FrozenDT.NOW = DAY + timedelta(days=1, minutes=m)
@@ -945,11 +945,26 @@ class NoScheduleTest(unittest.TestCase):
         self.assertEqual(parts({}, refused=True, note=None),
                          ["📌 Сьогодні, вівторок, 17.11 — графік поки недоступний\n📍 вул. Хрещатик, 7 · група 33"])
 
+    def test_known_empty(self):
+        self.add(1)
+        full, seen, state = check.fetch_site, [], {"data": True}
+
+        def fake(streets, pending=(), known_empty=False):
+            seen.append(known_empty)
+            return full(streets) if state["data"] else {"fact": {"data": {}, "update": ""}, "gone": True}
+        patch("fetch_site", fake)
+        self.emergency(True)
+        for minute, data in ((0, True), (10, False), (20, False), (30, False), (40, True), (50, False), (59, False)):
+            state["data"] = data
+            self.run_gone(DAY + timedelta(hours=9, minutes=minute), 0)
+        # щойно зник — перевіряємо тричі; далі — один раз; повернувся й зник знову — знову тричі
+        self.assertEqual(seen, [False, False, True, True, True, False, True])
+
     def test_only_new_addresses_asked_as_pending(self):
         self.add(1)
         self.con.execute("INSERT INTO users (chat_id, state, street, house) VALUES (2, 'pending', 'вул. Хрещатик', '7')")
         asked, full = [], check.fetch_site
-        patch("fetch_site", lambda streets, pending=(): asked.append((set(streets), set(pending))) or full(streets))
+        patch("fetch_site", lambda streets, pending=(), known_empty=False: asked.append((set(streets), set(pending))) or full(streets))
         self.run_at(9, 0)
         self.assertEqual(asked, [({"просп. Зразківський", "вул. Хрещатик"}, {"вул. Хрещатик"})])
 
@@ -978,6 +993,11 @@ class NoScheduleTest(unittest.TestCase):
         gone = {"fact": None, "empty": False, "gone": True, "banner": "б", "diag": {}}
         self.assertTrue(dtek_site.read_page(Page(gone, gone, gone), [])["gone"])
         self.assertEqual(dtek_site.read_page(Page(gone, gone, ok), []), ok)
+        # графіка не було й минулого разу — одне відкриття; збій і тоді повторюємо
+        self.assertEqual(dtek_site.read_page(Page(empty), [], known_empty=True), {"fact": {"data": []}})
+        self.assertTrue(dtek_site.read_page(Page(gone), [], known_empty=True)["gone"])
+        self.assertEqual(dtek_site.read_page(Page(ok), [], known_empty=True), ok)
+        self.assertTrue(dtek_site.read_page(Page(broken, gone), [], known_empty=True)["gone"])
         for replies in ((broken,) * 3, (gone, RuntimeError("Timeout"), gone), (gone, empty, gone), (RuntimeError("Timeout"), empty, empty), (empty, broken, empty)):
             with self.assertRaises(RuntimeError):
                 dtek_site.read_page(Page(*replies), [])
@@ -1081,7 +1101,7 @@ class PauseTest(unittest.TestCase):
         CheckerTest.setUp(self)
         self.patches["PAUSED"] = config.PAUSED
         patch("PAUSED", True)
-        patch("fetch_site", lambda streets, pending=(): self.fail("на паузі сайт ДТЕК не читаємо"))
+        patch("fetch_site", lambda streets, pending=(), known_empty=False: self.fail("на паузі сайт ДТЕК не читаємо"))
 
     def test_pause_only_broadcast(self):
         self.add(1)
