@@ -897,6 +897,19 @@ describe("«Коли світло?»", () => {
     assert.match(t, /За графіком — до кінця доби/);
     assert.match(t, /Графік на завтра ще не опубліковано/);
   });
+  test("сайт не пускає — про завтра не кажемо «не опубліковано»", async () => {
+    const t = whenLight(JSON.stringify({ [D]: TODAY }), at(22, 30), true);
+    assert.match(t, /Графік на завтра поки недоступний/);
+    assert.doesNotMatch(t, /не опубліковано/);
+    addActive(77);
+    const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Kyiv" }).format(new Date());
+    db.prepare("UPDATE users SET last_days = ? WHERE chat_id = 77").run(JSON.stringify({ [today]: Array(24).fill("yes") }));
+    await msg(77, "💡 Коли світло?");
+    assert.match(plain(last()), /Графік на завтра ще не опубліковано/);
+    db.prepare("INSERT INTO meta (key, value) VALUES ('site_refused', '2026-12-29T21:10:00+02:00')").run();
+    await msg(77, "💡 Коли світло?");
+    assert.match(plain(last()), /Графік на завтра поки недоступний/);
+  });
   test("через північ", () => {
     assert.match(say({ [D]: TODAY, [T]: ["no", "no", ...Array(22).fill("yes")] }, at(22, 30)),
       /Дадуть завтра о 02:00 — через 3 год 30 хв/);

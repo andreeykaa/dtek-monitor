@@ -55,7 +55,8 @@ export function daysHalves(lastDaysJson, date) {
 }
 
 // Відповідь на «Коли світло?» за збереженим графіком (last_days)
-export function whenLight(lastDaysJson, now = new Date()) {
+// refused — сайт ДТЕК не пускає перевірку (meta site_refused): чи є графік на завтра, не знаємо
+export function whenLight(lastDaysJson, now = new Date(), refused = false) {
   const { date, minute } = kyivNow(now);
   const g = daysHalves(lastDaysJson, date);
   if (!g) return "Графіка на сьогодні поки немає.";
@@ -66,7 +67,7 @@ export function whenLight(lastDaysJson, now = new Date()) {
   while (j < h.length && h[j] === cur) j++;
 
   const lines = [`${STATE[cur].icon} <b>Зараз за графіком ${STATE[cur].now}</b>`];
-  const noTomorrow = tomorrow ? "" : "\n<i>Графік на завтра ще не опубліковано</i>";
+  const noTomorrow = tomorrow ? "" : `\n<i>Графік на завтра ${refused ? "поки недоступний" : "ще не опубліковано"}</i>`;
   if (j >= h.length) {
     const till = tomorrow ? "до кінця завтрашньої доби" : "до кінця доби";
     lines.push(cur === "+" ? `Відключень за графіком ${till} немає` : `За графіком — ${till}`);

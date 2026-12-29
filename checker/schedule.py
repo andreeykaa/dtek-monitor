@@ -199,6 +199,11 @@ def today_tomorrow():
     return ((t.isoformat(), "сьогодні"), ((t + timedelta(days=1)).isoformat(), "завтра"))
 
 
+def no_tomorrow(refused=False) -> str:
+    """Рядок замість графіка на завтра. Сайт не пускає — чи опубліковано, не знаємо."""
+    return f"<i>Графік на завтра {'поки недоступний' if refused else 'ще не опубліковано'}</i>"
+
+
 def status_text(u, days, update, note=None, refused=False):
     """note — позначка аварійного режиму під адресою; refused — сайт не пускає, тож чи є на ньому графік, невідомо."""
     blocks = []
@@ -206,7 +211,7 @@ def status_text(u, days, update, note=None, refused=False):
         if d in days:
             blocks.append(day_html(d, label, days[d]))
         elif label == "завтра":
-            blocks.append("<i>Графік на завтра ще не опубліковано</i>")
+            blocks.append(no_tomorrow(refused))
     if not any(d in days for d, _ in today_tomorrow()):
         blocks, note = ["Не вдається отримати графік із сайту ДТЕК. Надішлю, щойно він з'явиться." if refused
                         else "Графіків поки немає."], None

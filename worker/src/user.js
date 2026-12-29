@@ -14,7 +14,7 @@ export async function showNow(env, chatId, user) {
   const emergency = await getEmergency(env);
   let text;
   if (fact) text = factText(fact, user.last_days, new Date(), !!emergency);
-  else text = emergency ? EMERGENCY_NOW_TEXT : whenLight(user.last_days);
+  else text = emergency ? EMERGENCY_NOW_TEXT : whenLight(user.last_days, new Date(), !!(await getMeta(env, "site_refused")));
   return send(env, chatId, text, { reply_markup: kbFor(user) });
 }
 

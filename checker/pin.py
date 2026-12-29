@@ -8,7 +8,7 @@ from datetime import date
 from config import ADMIN_ID, SEND_THREADS, log, anon
 from telegram import tg_api, LIMITER
 from emergency import EMERGENCY_MARK
-from schedule import WEEKDAYS_FULL, describe, group_name, day_html, footer_html, today_tomorrow
+from schedule import WEEKDAYS_FULL, describe, group_name, day_html, footer_html, no_tomorrow, today_tomorrow
 
 PIN_ALL = True  # False — лише адмін (пробний режим); True — усі активні користувачі
 
@@ -33,7 +33,7 @@ def pin_body(u, days, emergency=False, refused=False):
     if today is not None:
         lines.append(day_html(d0, "сьогодні", today))
         lines.append(day_html(d1, "завтра", days[d1]) if d1 in days
-                     else "<i>Графік на завтра ще не опубліковано</i>")
+                     else no_tomorrow(refused))
     if emergency:
         lines.insert(0, EMERGENCY_MARK)
     return "\n\n".join(lines)

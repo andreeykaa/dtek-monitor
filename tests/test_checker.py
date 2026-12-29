@@ -874,7 +874,12 @@ class NoScheduleTest(unittest.TestCase):
             return len(visits)
         self.assertEqual([at(hours=9, minutes=m, seconds=s) for m, s in ((10, 30), (20, 30), (30, 30), (40, 25), (50, 30))],
                          [1, 1, 1, 2, 2])                    # раз на 30 хв
-        self.assertEqual((self.row(1)["last_text"], self.pinned(1)[-200:]), (before["last_text"], pin_before[-200:]))
+        # графік на сьогодні той самий, а про завтра не кажемо, що його не опублікували
+        def changed(t):
+            self.assertIn("ще не опубліковано", t)
+            return t.replace("ще не опубліковано", "поки недоступний")
+        self.assertEqual(self.row(1)["last_text"], changed(before["last_text"]))
+        self.assertTrue(self.pinned(1).endswith(changed(pin_before)))
         # розсилка йде; адреса в тому самому будинку підтверджується, інша чекає
         self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
         self.add(2, state="pending")
