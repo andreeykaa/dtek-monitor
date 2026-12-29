@@ -37,7 +37,9 @@ async ({streets, allowEmpty}) => {
     // сторінка без графіка — повертаємо діагностику, без запитів по вулицях
     let ds = null;
     try { ds = typeof DisconSchedule !== 'undefined' ? Object.keys(DisconSchedule) : null; } catch (e) {}
-    return {fact: null, empty, diag: {title: document.title, url: location.href, disconKeys: ds,
+    // сторінка та сама, але ДТЕК прибрав із неї весь блок: і пошук адреси, і графік
+    const gone = !fact && !ds && !!meta('ajaxUrl') && /\/shutdowns\/?$/.test(location.pathname);
+    return {fact: null, empty, gone, banner, diag: {title: document.title, url: location.href, disconKeys: ds,
             factKeys: fact ? Object.keys(fact) : null, htmlLen: document.documentElement.outerHTML.length}};
   }
   const houses = {};
@@ -68,8 +70,9 @@ async ({streets, allowEmpty}) => {
 
 def read_page(page, streets):
     """Графік зі сторінки, до 3 спроб. Усі три рази сторінка справна, але без графіка — ДТЕК його ще не виклав:
-    повертаємо fact з порожнім data. Будь-який інший збій — помилка."""
-    last_err, empty_n = None, 0
+    повертаємо fact з порожнім data. Усі три рази немає самого блоку графіка — так само, ще й gone=True.
+    Будь-який інший збій — помилка."""
+    last_err, empty_n, gone_n = None, 0, 0
     for attempt in range(3):
         try:
             page.goto(URL, wait_until="domcontentloaded", timeout=60000)
@@ -81,6 +84,9 @@ def read_page(page, streets):
             res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "allowEmpty": empty_n == 2})
             if not res.get("fact"):
                 empty_n += bool(res.get("empty"))
+                gone_n += bool(res.get("gone"))
+                if gone_n == 3:
+                    return {"fact": {"data": {}, "update": ""}, "gone": True, "banner": res.get("banner")}
                 raise RuntimeError(f"сторінка без графіка {json.dumps(res.get('diag'), ensure_ascii=False)}")
             return res
         except Exception as e:

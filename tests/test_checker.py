@@ -720,6 +720,36 @@ class NoScheduleTest(unittest.TestCase):
         self.run_at(9, 20)                                   # графік повернувся — тоді й про зміну групи
         self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
 
+    def test_block_gone(self):
+        self.add(1)
+        self.run_at(9, 0)
+        before, pin_before = self.row(1), self.pinned(1)
+        self.add(2, state="pending")
+        self.add(42, warn=1)
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('banner', 'x') ON CONFLICT(key) DO UPDATE SET value = 'x'")
+        self.con.commit()
+        full = check.fetch_site
+        patch("fetch_site", lambda streets: {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None})
+
+        def run_gone(now):
+            FrozenDT.NOW = now
+            self.sent.clear()
+            self.assertEqual(check.main(), check.BLOCK_GONE)
+        run_gone(DAY + timedelta(hours=9, minutes=10))
+        self.assertEqual(self.texts(1), ["Привіт"])
+        self.assertEqual((self.row(1)["last_days"], self.row(1)["last_text"]), (before["last_days"], before["last_text"]))
+        self.assertEqual(self.pinned(1), pin_before)
+        self.assertEqual((self.row(2)["state"], self.texts(2)), ("pending", []))
+        self.assertEqual(self.con.execute("SELECT value FROM meta WHERE key = 'banner'").fetchone()[0], "x")
+        run_gone(DAY + timedelta(days=1, minutes=10))        # нова доба
+        self.assertEqual(self.texts(1), [])
+        self.assertIn("графіка немає на сайті ДТЕК", self.pinned(1))
+        self.assertIn("Графіків поки немає.", plain(self.row(1)["last_text"]))
+        patch("fetch_site", full)                            # блок повернувся
+        self.run_at(9, 20)
+        self.assertEqual(self.row(2)["state"], "active")
+
     def test_read_page_attempts(self):
         ok, empty = {"fact": {"data": {"1": {}}}}, {"fact": None, "empty": True, "diag": {}}
         broken = {"fact": None, "empty": False, "diag": {}}
@@ -738,7 +768,11 @@ class NoScheduleTest(unittest.TestCase):
 
         self.assertEqual(dtek_site.read_page(Page(empty, ok), []), ok)
         self.assertEqual(dtek_site.read_page(Page(empty, empty, empty), []), {"fact": {"data": []}})
-        for replies in ((broken,) * 3, (RuntimeError("Timeout"), empty, empty), (empty, broken, empty)):
+        gone = {"fact": None, "empty": False, "gone": True, "banner": "б", "diag": {}}
+        self.assertEqual(dtek_site.read_page(Page(gone, gone, gone), []),
+                         {"fact": {"data": {}, "update": ""}, "gone": True, "banner": "б"})
+        self.assertEqual(dtek_site.read_page(Page(gone, gone, ok), []), ok)
+        for replies in ((broken,) * 3, (gone, RuntimeError("Timeout"), gone), (gone, empty, gone), (RuntimeError("Timeout"), empty, empty), (empty, broken, empty)):
             with self.assertRaises(RuntimeError):
                 dtek_site.read_page(Page(*replies), [])
 

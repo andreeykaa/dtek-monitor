@@ -12,6 +12,7 @@
 
 import html
 import json
+import re
 import sys
 import time
 import urllib.error
@@ -62,6 +63,18 @@ def apply_updates(db, updates: list):
         if u:
             chunk.append(u)
             size += n
+
+
+BLOCK_GONE = 3  # код main(): перевірка пройшла, але блоку графіка на сторінці немає — «сторож» має підняти тривогу
+
+
+def last_update(users) -> str:
+    """Час «Оновлено ДТЕК» з останнього збереженого графіка (він спільний для всіх)."""
+    for u in users:
+        m = re.search(r"Оновлено ДТЕК: (\d[^<]*)</i>", u["last_text"] or "")
+        if m:
+            return m[1]
+    return ""
 
 
 def streets_to_ask(db, users, fixes, now) -> set:
@@ -155,9 +168,12 @@ def main() -> int:
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
     no_schedule = not fact.get("data")  # сторінка справна, але графіка ДТЕК ще не виклав
-    if no_schedule:
+    gone = bool(site.get("gone"))
+    if gone:
+        log("⚠️ На сторінці ДТЕК немає блоку графіка й пошуку адреси — працюємо з останнім відомим графіком")
+    elif no_schedule:
         log("Графіка на сайті ДТЕК поки немає — працюємо без нього")
-    update = fact.get("update", "")
+    update = fact.get("update") or last_update(users)
     houses_by_street = {s: r for s, r in (site.get("houses") or {}).items() if not r.get("error")}
     for s, r in (site.get("houses") or {}).items():
         if r.get("error"):
@@ -323,7 +339,8 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
-        banner_watch(db, site.get("banner"), banner_raw, now)
+        if site.get("banner") or not gone:  # разом із блоком міг зникнути й банер — це не «банер прибрали»
+            banner_watch(db, site.get("banner"), banner_raw, now)
     except Exception as e:  # банер ніколи не має ламати основну перевірку
         log(f"Банер: помилка {type(e).__name__}: {e}")
 
@@ -335,7 +352,7 @@ def main() -> int:
     ok = sum(st == "ok" for st in results.values())
     log(f"Готово за {time.monotonic() - started:.0f} с. Надіслано: {ok} користувачам "
         f"(попереджень: {warned_n}{f', пропущено за Світлоботом: {skipped_n}' if skipped_n else ''}), оновлено записів: {len(updates)}. Оновлено ДТЕК: {update}")
-    return 0
+    return BLOCK_GONE if gone else 0
 
 
 def hc_ping(suffix="", body=""):
@@ -360,4 +377,4 @@ if __name__ == "__main__":
         raise
     if not PAUSED:  # на паузі «сторожа» не відмічаємо — перевірок графіка насправді немає
         hc_ping("" if code == 0 else "/log")
-    sys.exit(code)
+    sys.exit(0 if code == BLOCK_GONE else code)
