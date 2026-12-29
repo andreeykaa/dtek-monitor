@@ -894,6 +894,10 @@ class NoScheduleTest(unittest.TestCase):
         def inside(t):                                       # без перших двох рядків (плашка й адреса)
             return t.split("\n", 2)[2]
         self.assertEqual(inside(self.pinned(1)), inside(changed(pin_before)))
+        patch("TRY_SITE", True)                              # разова спроба поза чергою
+        self.assertEqual(at(hours=9, minutes=52), 3)
+        patch("TRY_SITE", False)
+        self.assertEqual(at(hours=9, minutes=54), 3)
         # розсилка йде; адреса в тому самому будинку підтверджується, інша чекає
         self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
         self.add(2, state="pending")

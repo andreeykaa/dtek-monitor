@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 
-from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, QUIET_UNTIL, log, anon
+from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, TRY_SITE, QUIET_UNTIL, log, anon
 from d1 import D1, ensure_writable
 from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets, SiteRefused
@@ -76,7 +76,7 @@ def read_site(db, query, pending_streets, refused_at, now):
     """-> (дані сайту, чи сайт не пускає). Не пускає — meta site_refused = час останньої спроби: сайт чіпаємо
     раз на 30 хв і працюємо з останнім відомим графіком."""
     nothing = {"fact": {"data": {}, "update": ""}, "gone": True}
-    if refused_at and now - datetime.fromisoformat(refused_at) < REFUSED_PAUSE:
+    if refused_at and not TRY_SITE and now - datetime.fromisoformat(refused_at) < REFUSED_PAUSE:
         log("⚠️ Сайт ДТЕК не пускає — цього разу до нього не звертаємося")
         return nothing, True
     try:

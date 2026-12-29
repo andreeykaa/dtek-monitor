@@ -18,6 +18,7 @@ run-name: >-
    || inputs.reason == 'broadcast' && 'Розсилка'
    || inputs.reason == 'emergency' && 'Аварійний режим'
    || inputs.reason == 'group' && 'Ручна група'
+   || inputs.reason == 'site' && 'Спроба сайту поза чергою'
    || 'Вручну' }}
 
 concurrency:
@@ -71,3 +72,5 @@ jobs:
           ADMIN_CHAT_ID: ${{ secrets.ADMIN_CHAT_ID }}
           # пауза: "1" — сайт ДТЕК не читати, лише розсилка адміна (/broadcast); "0" — звичайна робота
           PAUSE_SITE: "0"
+          # reason=site — разова спроба сайту, навіть якщо він нещодавно не пустив (запускає лише адмін)
+          TRY_SITE: ${{ inputs.reason == 'site' && '1' || '0' }}
