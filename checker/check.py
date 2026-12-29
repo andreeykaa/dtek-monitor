@@ -15,6 +15,7 @@ import json
 import re
 import sys
 import time
+from collections import Counter
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
@@ -29,7 +30,7 @@ from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
 from svitlo import worker_report, SVITLO_MUTE_KB, svitlo_target, svitlo_fact
-from emergency import state_from_db, broadcast_text, schedule_note
+from emergency import state_from_db, broadcast_text, schedule_note, site_back_watch
 from group_fix import group_fixes, group_fix_after
 from pin import pin_eligible, pin_all
 
@@ -65,7 +66,30 @@ def apply_updates(db, updates: list):
             size += n
 
 
-BLOCK_GONE = 3  # код main(): перевірка пройшла, але блоку графіка на сторінці немає — «сторож» має підняти тривогу
+BLOCK_GONE = 3  # код main(): блоку графіка на сторінці немає, а режим не аварійний — «сторож» має підняти тривогу
+
+
+def known_schedules(users) -> dict:
+    """Останній відомий графік кожної групи — з того, що вже отримали користувачі: {група: {дата: години}}."""
+    today, seen = today_tomorrow()[0][0], {}
+    for u in users:
+        if u["state"] == "active" and u["grp"]:
+            days = {d: v for d, v in json.loads(u["last_days"] or "{}").items() if d >= today}
+            if days:
+                seen.setdefault(u["grp"], []).append(json.dumps(days, sort_keys=True))
+    return {g: json.loads(Counter(v).most_common(1)[0][0]) for g, v in seen.items()}
+
+
+def house_without_block(u, resp, users):
+    """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група від сусідів із того самого будинку.
+    None — дізнатися нема звідки, адреса чекає далі."""
+    houses = (resp or {}).get("data") or {}
+    key = find_house(houses, u["house"]) if houses else None
+    if houses and (key is None or houses[key].get("sub_type_reason")):
+        return resp
+    near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
+            if x["state"] == "active" and x["street"] == u["street"] and x["grp"]}
+    return {"data": near} if near and find_house(near, u["house"]) else None
 
 
 def last_update(users) -> str:
@@ -91,7 +115,7 @@ def streets_to_ask(db, users, fixes, now) -> set:
     return need | set(stale[:REFRESH_PER_RUN])
 
 
-def confirm_address(u, resp, fact, update, fixes, kb, sv_target, note=None):
+def confirm_address(u, resp, days_of, update, fixes, kb, sv_target, note=None):
     """Нова адреса: чи є такий будинок на сайті ДТЕК.
     -> (зміни для users, повідомлення, графік, чи познайомили зі Світлоботом)"""
     street, house = u["street"], u["house"]
@@ -109,7 +133,7 @@ def confirm_address(u, resp, fact, update, fixes, kb, sv_target, note=None):
 
     groups = houses[key].get("sub_type_reason") or []
     grp = fixes.get(f"{street}|{key}") or (groups[0] if groups else "")
-    days = days_for(fact, grp) if grp else {}
+    days = days_of(grp) if grp else {}
     new = {"state": "active", "house": key, "grp": grp, "last_days": json.dumps(days), "last_text": None}
     if not grp:
         return new, [(f"✅ Адресу знайдено: {html.escape(street)}, {html.escape(key)}\n\n"
@@ -177,7 +201,8 @@ def main() -> int:
     houses_by_street = {s: r for s, r in (site.get("houses") or {}).items() if not r.get("error")}
     for s, r in (site.get("houses") or {}).items():
         if r.get("error"):
-            log(f"Помилка запиту вулиці ({len(r['error'])} симв.)")
+            code = re.match(r"HTTP \d+", r["error"])
+            log(f"Помилка запиту вулиці ({code[0] if code else 'без відповіді'}, {len(r['error'])} симв.)")
 
     streets = flatten_streets(site.get("allStreets"))
     if streets:
@@ -185,10 +210,15 @@ def main() -> int:
     else:
         log("⚠️ Список вулиць на сторінці не знайдено")
 
-    emergency, bc_raw, banner_raw = state_from_db(db)
+    emergency, bc_raw, banner_raw, was_gone = state_from_db(db)
     note = schedule_note(emergency)
     if emergency:
         log("Аварійний режим: графіки не діють — попередження вимкнено")
+
+    known = known_schedules(users) if no_schedule else {}
+
+    def days_of(group):
+        return known.get(group, {}) if no_schedule else days_for(fact, group)
 
     outbox, updates = {}, {}
     pin_jobs = {}
@@ -218,9 +248,11 @@ def main() -> int:
         resp = houses_by_street.get(street)
 
         if u["state"] == "pending":
+            if gone:
+                resp = house_without_block(u, resp, users)
             if resp is None:
                 continue  # помилка запиту — спробуємо наступного разу
-            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, fact, update, fixes, kbs[cid], sv_target, note)
+            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, fixes, kbs[cid], sv_target, note)
             upd(u, **new)
             if new["state"] == "active":
                 log(f"{anon(cid)}: адресу підтверджено ({group_name(new['grp']) or 'без групи'})")
@@ -253,7 +285,7 @@ def main() -> int:
 
         old_days = json.loads(u["last_days"] or "{}")
         # графік зник із сайту посеред дня — лишаємо останній відомий
-        days = {d: v for d, v in old_days.items() if d >= today_tomorrow()[0][0]} if no_schedule else days_for(fact, grp)
+        days = {d: v for d, v in old_days.items() if d >= today_tomorrow()[0][0]} if no_schedule else days_of(grp)
         blocks, titles = [], []
         for d, label in today_tomorrow():
             new, old = days.get(d), old_days.get(d)
@@ -339,6 +371,11 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
+        site_back_watch(db, gone, not no_schedule, was_gone, emergency)
+    except Exception as e:
+        log(f"Стан сайту: помилка {type(e).__name__}: {e}")
+
+    try:
         if site.get("banner") or not gone:  # разом із блоком міг зникнути й банер — це не «банер прибрали»
             banner_watch(db, site.get("banner"), banner_raw, now)
     except Exception as e:  # банер ніколи не має ламати основну перевірку
@@ -352,7 +389,7 @@ def main() -> int:
     ok = sum(st == "ok" for st in results.values())
     log(f"Готово за {time.monotonic() - started:.0f} с. Надіслано: {ok} користувачам "
         f"(попереджень: {warned_n}{f', пропущено за Світлоботом: {skipped_n}' if skipped_n else ''}), оновлено записів: {len(updates)}. Оновлено ДТЕК: {update}")
-    return BLOCK_GONE if gone else 0
+    return BLOCK_GONE if gone and not emergency else 0  # в аварійному режимі ДТЕК прибирає графік навмисно
 
 
 def hc_ping(suffix="", body=""):

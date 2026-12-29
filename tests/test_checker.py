@@ -720,35 +720,95 @@ class NoScheduleTest(unittest.TestCase):
         self.run_at(9, 20)                                   # графік повернувся — тоді й про зміну групи
         self.assertIn("Змінилась група (33 → 1)", self.texts(1)[0])
 
+    def block_gone(self, houses=None):
+        patch("fetch_site", lambda streets: {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None,
+                                             "houses": houses or {s: {"error": "HTTP 404: x"} for s in streets}})
+
+    def run_gone(self, now, code):
+        FrozenDT.NOW = now
+        self.sent.clear()
+        self.assertEqual(check.main(), code)
+
+    def emergency(self, on):
+        self.con.execute("DELETE FROM meta WHERE key = 'emergency'")
+        if on:
+            self.con.execute("INSERT INTO meta (key, value) VALUES ('emergency', '{\"at\": \"2026-11-17T10:00:00Z\"}')")
+        self.con.commit()
+
     def test_block_gone(self):
         self.add(1)
         self.run_at(9, 0)
         before, pin_before = self.row(1), self.pinned(1)
-        self.add(2, state="pending")
+        self.add(2, state="pending", house="9")              # у цьому будинку ще нікого — чекає
         self.add(42, warn=1)
         self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
         self.con.execute("INSERT INTO meta (key, value) VALUES ('banner', 'x') ON CONFLICT(key) DO UPDATE SET value = 'x'")
         self.con.commit()
-        full = check.fetch_site
-        patch("fetch_site", lambda streets: {"fact": {"data": {}, "update": ""}, "gone": True, "banner": None})
-
-        def run_gone(now):
-            FrozenDT.NOW = now
-            self.sent.clear()
-            self.assertEqual(check.main(), check.BLOCK_GONE)
-        run_gone(DAY + timedelta(hours=9, minutes=10))
+        self.block_gone()
+        self.run_gone(DAY + timedelta(hours=9, minutes=10), check.BLOCK_GONE)
         self.assertEqual(self.texts(1), ["Привіт"])
         self.assertEqual((self.row(1)["last_days"], self.row(1)["last_text"]), (before["last_days"], before["last_text"]))
         self.assertEqual(self.pinned(1), pin_before)
         self.assertEqual((self.row(2)["state"], self.texts(2)), ("pending", []))
         self.assertEqual(self.con.execute("SELECT value FROM meta WHERE key = 'banner'").fetchone()[0], "x")
-        run_gone(DAY + timedelta(days=1, minutes=10))        # нова доба
+        self.emergency(True)                                 # екстрені — графік прибрали навмисно, тривога зайва
+        self.run_gone(DAY + timedelta(days=1, minutes=10), 0)
         self.assertEqual(self.texts(1), [])
         self.assertIn("графіка немає на сайті ДТЕК", self.pinned(1))
         self.assertIn("Графіків поки немає.", plain(self.row(1)["last_text"]))
-        patch("fetch_site", full)                            # блок повернувся
-        self.run_at(9, 20)
-        self.assertEqual(self.row(2)["state"], "active")
+
+    def test_block_gone_new_address(self):
+        street = "просп. Зразківський"
+        self.add(1)
+        self.run_at(9, 0)
+        self.emergency(True)
+        def register(cid, house, houses=None):
+            self.add(cid, state="pending", house=house)
+            self.block_gone(houses)
+            self.run_gone(DAY + timedelta(hours=9, minutes=10 + cid), 0)
+            return self.row(cid)["state"], self.row(cid)["grp"]
+        # пошук не відповів, але в будинку вже є користувач
+        self.assertEqual(register(2, "7"), ("active", "GPV33.1"))
+        text = next(t for t in self.texts(2) if "Графік відключень" in t)
+        self.assertIn("🚨 Екстрені відключення тривають, графік поки не діє\n\n📅 Сьогодні", text)
+        self.assertIn("Оновлено ДТЕК: 17.11.2026 10:00", text)
+        self.assertEqual(self.row(2)["last_days"], self.row(1)["last_days"])
+        # пошук відповів: група відома / графіка цієї групи немає ні в кого / без груп / порожньо
+        def found(grp):
+            return {street: {"data": {"9": {"sub_type_reason": grp}}}}
+        self.assertEqual(register(3, "9", found(["GPV33.1"])), ("active", "GPV33.1"))
+        self.assertTrue(any("📅 Сьогодні" in t for t in self.texts(3)))
+        self.assertEqual(register(4, "9", found(["GPV5.1"])), ("active", "GPV5.1"))
+        self.assertTrue(any("Графіків поки немає." in t for t in self.texts(4)))
+        self.assertEqual(register(5, "11", {street: {"data": {"11": {"sub_type_reason": []}}}})[0], "pending")
+        self.assertEqual(register(6, "11", {street: {"data": []}})[0], "pending")
+        self.assertEqual((self.texts(5), self.texts(6)), ([], []))   # не кажемо «вулицю не знайдено»
+
+    def test_admin_told_when_block_returns(self):
+        self.addCleanup(patch, "ADMIN_ID", config.ADMIN_ID)
+        patch("ADMIN_ID", "42")
+        self.add(1)
+        self.run_at(9, 0)
+        full = check.fetch_site
+        def back(minute):
+            patch("fetch_site", full)
+            self.run_at(9, minute)
+            return [t for t in self.texts() if "На сайті ДТЕК знову є графік" in t]
+        self.emergency(True)
+        self.assertEqual(back(1), [])                        # блок не зникав
+        self.block_gone()
+        self.run_gone(DAY + timedelta(hours=9, minutes=2), 0)
+        # блок є, але ще порожній
+        patch("fetch_site", lambda s: {**full(s), "fact": {"data": [], "update": ""}})
+        self.run_at(9, 3)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(back(4)), 1)
+        self.assertEqual(back(5), [])
+        self.block_gone()
+        self.run_gone(DAY + timedelta(hours=9, minutes=6), 0)
+        self.emergency(False)
+        self.assertEqual(back(7), [])                        # режим уже вимкнено
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 0)
 
     def test_read_page_attempts(self):
         ok, empty = {"fact": {"data": {"1": {}}}}, {"fact": None, "empty": True, "diag": {}}
@@ -763,14 +823,17 @@ class NoScheduleTest(unittest.TestCase):
                 res = self.replies.pop(0)
                 if isinstance(res, Exception):
                     raise res
-                return {"fact": {"data": []}} if res is empty and arg["allowEmpty"] else res
+                if res.get("empty") and arg["allowEmpty"]:
+                    return {"fact": {"data": []}}
+                if res.get("gone") and arg["allowGone"]:
+                    return {"fact": {"data": {}}, "gone": True}
+                return res
             goto = wait_for_function = wait_for_timeout = lambda self, *a, **k: None
 
         self.assertEqual(dtek_site.read_page(Page(empty, ok), []), ok)
         self.assertEqual(dtek_site.read_page(Page(empty, empty, empty), []), {"fact": {"data": []}})
         gone = {"fact": None, "empty": False, "gone": True, "banner": "б", "diag": {}}
-        self.assertEqual(dtek_site.read_page(Page(gone, gone, gone), []),
-                         {"fact": {"data": {}, "update": ""}, "gone": True, "banner": "б"})
+        self.assertTrue(dtek_site.read_page(Page(gone, gone, gone), [])["gone"])
         self.assertEqual(dtek_site.read_page(Page(gone, gone, ok), []), ok)
         for replies in ((broken,) * 3, (gone, RuntimeError("Timeout"), gone), (gone, empty, gone), (RuntimeError("Timeout"), empty, empty), (empty, broken, empty)):
             with self.assertRaises(RuntimeError):

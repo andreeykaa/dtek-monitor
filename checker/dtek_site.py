@@ -5,7 +5,7 @@ import json
 from config import URL, log, public_env
 
 FETCH_JS = r"""
-async ({streets, allowEmpty}) => {
+async ({streets, allowEmpty, allowGone}) => {
   const meta = n => document.querySelector(`meta[name="${n}"]`)?.content;
   const ajaxUrl = meta('ajaxUrl') || '/ua/ajax';
   const csrf = meta('csrf-token');
@@ -33,13 +33,13 @@ async ({streets, allowEmpty}) => {
   const noData = !fact || !fact.data || !Object.keys(fact.data).length;
   // сторінка справна (поля графіка на місці), але самого графіка ДТЕК ще не виклав
   const empty = !!fact && noData && 'data' in fact && 'update' in fact;
-  if (noData && !(empty && allowEmpty)) {
+  let ds = null;
+  try { ds = typeof DisconSchedule !== 'undefined' ? Object.keys(DisconSchedule) : null; } catch (e) {}
+  // сторінка та сама, але ДТЕК прибрав із неї весь блок: і пошук адреси, і графік
+  const gone = !fact && !ds && !!meta('ajaxUrl') && /\/shutdowns\/?$/.test(location.pathname);
+  if (noData && !(empty && allowEmpty) && !(gone && allowGone)) {
     // сторінка без графіка — повертаємо діагностику, без запитів по вулицях
-    let ds = null;
-    try { ds = typeof DisconSchedule !== 'undefined' ? Object.keys(DisconSchedule) : null; } catch (e) {}
-    // сторінка та сама, але ДТЕК прибрав із неї весь блок: і пошук адреси, і графік
-    const gone = !fact && !ds && !!meta('ajaxUrl') && /\/shutdowns\/?$/.test(location.pathname);
-    return {fact: null, empty, gone, banner, diag: {title: document.title, url: location.href, disconKeys: ds,
+    return {fact: null, empty, gone, diag: {title: document.title, url: location.href, disconKeys: ds,
             factKeys: fact ? Object.keys(fact) : null, htmlLen: document.documentElement.outerHTML.length}};
   }
   const houses = {};
@@ -63,7 +63,8 @@ async ({streets, allowEmpty}) => {
     await new Promise(r => setTimeout(r, 300));
   } };
   await Promise.all([worker(), worker(), worker()]);  // по 3 запити одночасно
-  return {fact, allStreets, houses, banner};
+  // блоку немає — пошук будинків на сервері все одно пробуємо: раптом відповість
+  return {fact: fact || {data: {}, update: ''}, gone, allStreets, houses, banner};
 }
 """
 
@@ -81,12 +82,11 @@ def read_page(page, streets):
                 timeout=45000,
             )
             page.wait_for_timeout(1500)
-            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "allowEmpty": empty_n == 2})
+            res = page.evaluate(FETCH_JS, {"streets": sorted(streets), "allowEmpty": empty_n == 2,
+                                           "allowGone": gone_n == 2})
             if not res.get("fact"):
                 empty_n += bool(res.get("empty"))
                 gone_n += bool(res.get("gone"))
-                if gone_n == 3:
-                    return {"fact": {"data": {}, "update": ""}, "gone": True, "banner": res.get("banner")}
                 raise RuntimeError(f"сторінка без графіка {json.dumps(res.get('diag'), ensure_ascii=False)}")
             return res
         except Exception as e:
