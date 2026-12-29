@@ -349,6 +349,20 @@ class CheckerTest(unittest.TestCase):
         self.run_at(23, 30)
         self.assertTrue(self.texts(1)[0].startswith("🟢 00:00 (завтра) — увімкнення"))
 
+    def test_schedule_quiet_at_night(self):
+        for cid in (1, 42):
+            self.add(cid)
+        for h, m, silent in ((0, 21, True), (6, 59, True), (7, 0, False), (23, 59, False)):
+            self.today = ["no" if v == "yes" else "yes" for v in self.today]   # щоразу інший графік
+            self.run_at(h, m)
+            self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+            self.assertEqual([x["silent"] for x in self.sent if x["cid"] == 1], [silent], (h, m))
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('broadcast', ?)", (json.dumps({"html": "Привіт", "admin": 42}),))
+        self.add(2, state="pending")
+        self.run_at(1, 0)                                    # розсилка адміна й відповідь на нову адресу — зі звуком
+        self.assertEqual(self.texts(1), ["Привіт"])
+        self.assertFalse(any(x["silent"] for x in self.sent))
+
     def test_quiet_night(self):
         self.today = ["no", "no"] + ["yes"] * 5 + ["no"] + ["yes"] * 16
         self.add(1, warn=1, days=self.today)

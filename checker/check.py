@@ -306,7 +306,7 @@ def main() -> int:
             pin_jobs[cid] = ({**u, "grp": grp}, days)
         if blocks:
             outbox[cid] = [("\n\n".join([header_html(" · ".join(titles), street, house, grp)]
-                                        + ([note] if note else []) + blocks + [footer_html(update)]), kbs[cid])]
+                                        + ([note] if note else []) + blocks + [footer_html(update)]), kbs[cid], quiet)]
         keep = {d: v for d, v in {**old_days, **days}.items() if d >= today_tomorrow()[0][0]}
         if keep != old_days or text != u["last_text"] or grp != u["grp"]:
             upd(u, grp=grp, last_days=json.dumps(keep), last_text=text)
