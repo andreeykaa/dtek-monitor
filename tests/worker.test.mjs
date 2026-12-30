@@ -1447,9 +1447,12 @@ describe("маячок у будинку: логіка", () => {
     const { brief } = play(START, 0, 40, (m) => ({ sig: m < 8 ? off(0) : { on: true, since: 8 }, sv: ON }));
     assert.deepEqual(brief, []);
   });
-  test("за графіком — через 3 хв, зі справжнім часом; повернення — одразу", () => {
-    const { brief, acts } = play(START, 0, 60, (m) => ({ sig: m < 50 ? off(0) : { on: true, since: 50 }, sv: ON, schedOff: true }));
-    // Світлобот весь час «є» давніше за нашу подію — не заважає
+  test("за графіком: чекаємо Світлобот, а недоступний — через 3 хв; повернення — одразу", () => {
+    const run = (sv) => play(START, 0, 60, (m) => ({ sig: m < 50 ? off(0) : { on: true, since: 50 }, sv: sv(m), schedOff: true }));
+    assert.deepEqual(run((m) => (m >= 6 ? off(1) : ON)).brief, ["6:off@0", "50:on@50"]);
+    // у сусідів світло є: можливо, це автоматика саме в години відключення — питаємо
+    assert.deepEqual(run(() => ON).brief, ["12:ask-off@0"]);
+    const { brief, acts } = run(() => null);
     assert.deepEqual(brief, ["3:off@0", "50:on@50"]);
     assert.equal(acts[1].dur, 50);
   });

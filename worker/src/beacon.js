@@ -92,7 +92,7 @@ export async function onBeacon(env) {
 }
 
 const BH_TRIP_MIN = 3; // коротші зникнення — автоматика у квартирі
-const BH_CONFIRM_MIN = 12; // поза графіком чекаємо підтвердження Світлобота, потім питаємо адміна
+const BH_CONFIRM_MIN = 12; // чекаємо підтвердження Світлобота, потім питаємо адміна
 
 // Один крок логіки без побічних ефектів (усі часи — мс).
 // st: {on, since — що востаннє повідомлено; local — sig.since зникнення, про яке відомо, що воно лише у квартирі; ask — id запитання}
@@ -124,11 +124,12 @@ export function beaconStep(st, { now, mode, sig, sv, schedOff, ans, emergency = 
     if (st.local === sig.since) return svNews ? say(false, sv.since, "beacon") : none(); // у квартирі світла й так немає
     const off = now - sig.since;
     if (off < BH_TRIP_MIN * MIN) return none();
-    if (schedOff && !emergency) return say(false, sig.since, "beacon");
     // Світлобот підтвердив; якщо в нього зникло значно пізніше — спершу була автоматика, беремо його час
     if (sv && !sv.on) return say(false, sv.since > sig.since + 10 * MIN ? sv.since : sig.since, "beacon");
     const answered = st.ask && ans?.id === st.ask; // відповідь важливіша за те, що Світлобот саме недоступний
-    if (!sv && !answered && off >= BH_CONFIRM_MIN * MIN) return say(false, sig.since, "beacon");
+    // графік сам по собі не доказ (автоматика могла спрацювати саме в ці години) — він лише скорочує очікування, коли звіритися ні з чим
+    const alone = schedOff && !emergency ? BH_TRIP_MIN : BH_CONFIRM_MIN;
+    if (!sv && !answered && off >= alone * MIN) return say(false, sig.since, "beacon");
     if (!answered && off < (emergency ? BH_TRIP_MIN : BH_CONFIRM_MIN) * MIN) return none();
     return ask("off", sig.since, () => say(false, sig.since, "beacon"), () => none({ local: sig.since }));
   }
