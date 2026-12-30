@@ -324,11 +324,26 @@ describe("команди користувача", () => {
     await tap(1, "del:yes");
     assert.equal(user(1), undefined);
   });
+  test("адреса чекає: сайт не пускає — кажемо прямо; нова адреса скидає позначку", async () => {
+    addActive(31, { state: "pending" });
+    for (const t of ["📅 Графік", "привіт"]) {
+      await msg(31, t);
+      assert.match(plain(last()), /Адреса ще перевіряється, зачекайте трохи/);
+    }
+    db.prepare("INSERT INTO meta (key, value) VALUES ('site_refused', '2026-12-30T19:21:00+02:00')").run();
+    await msg(31, "привіт");
+    assert.equal(plain(last()), "⏳ Адреса ще чекає на перевірку: сайт ДТЕК зараз недоступний для бота. Я напишу, щойно її перевірю.");
+    db.prepare("INSERT INTO meta (key, value) VALUES ('wait_told:31', 'x')").run();
+    db.prepare("UPDATE users SET state = 'awaiting_house' WHERE chat_id = 31").run();
+    await msg(31, "9");
+    assert.equal(user(31).state, "pending");
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key = 'wait_told:31'").get().n, 0);
+  });
   test("/delete стирає все про користувача і не чіпає інших", async () => {
     addActive(1);
     addActive(11);
     const put = (k, v = "1") => db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(k, v);
-    const keys = ["pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fblast"];
+    const keys = ["pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fblast", "wait_told"];
     for (const k of keys) for (const id of [1, 11]) put(`${k}:${id}`);
     put("fbmsg:101", "1");
     put("fbmsg:102", "11");

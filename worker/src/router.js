@@ -5,7 +5,7 @@ import { esc, tg, send, isAdmin } from "./telegram.js";
 import { getUser, setUser, setMeta, getMeta, deleteUser, hasUserMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
 import { askStreet, chooseStreet, takeHint, onStreetText, onHouseText, submitHouse } from "./address.js";
-import { showNow, showStatus, setWarn, sendFeedback, onAdminReply } from "./user.js";
+import { showNow, showStatus, pendingText, setWarn, sendFeedback, onAdminReply } from "./user.js";
 import { addSource, onSvitloCmd, onSourceCallback } from "./svitlo-admin.js";
 import { onBeaconAdd, onBeaconCmd, setBeaconMode } from "./beacon.js";
 import { onEmergencyCmd, onEmergencyCallback } from "./emergency.js";
@@ -186,7 +186,7 @@ export async function onMessage(env, msg, origin) {
     case "awaiting_house":
       return onHouseText(env, chatId, user, text);
     case "pending":
-      return send(env, chatId, "⏳ Адреса ще перевіряється, зачекайте трохи.");
+      return send(env, chatId, await pendingText(env));
     case "stopped":
       return send(env, chatId, "Ви відписані від сповіщень. /start — підписатися знову.");
     default:

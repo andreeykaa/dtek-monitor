@@ -28,7 +28,7 @@ export async function getMeta(env, key) {
 
 // Усе, що прив'язано до користувача в meta (<ключ>:<chat_id>). Новий такий ключ — додати сюди, щоб /delete його стирав.
 const USER_META = [
-  "pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fbwait", "fblast", "pick", "adminwait", "svdraft", "runs",
+  "pin", "svitlo_mute", "svitlo_intro", "remind", "hint", "fbwait", "fblast", "pick", "adminwait", "svdraft", "runs", "wait_told",
 ];
 
 const USER_META_WHERE = `WHERE key IN (${USER_META.map(() => "?").join(", ")}) OR (key LIKE 'fbmsg:%' AND value = ?)`;

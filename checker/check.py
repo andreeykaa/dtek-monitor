@@ -143,6 +143,20 @@ def streets_to_ask(checked, users, fixes, now) -> set:
     return need | set(stale[:REFRESH_PER_RUN])
 
 
+def wait_text(u) -> str:
+    return (f"📍 <b>{html.escape(u['street'])}, {html.escape(u['house'])}</b>\n\n"
+            "⏳ Сайт ДТЕК зараз недоступний для бота, тому перевірка адреси затримується. "
+            "Адресу збережено, я напишу, щойно буде результат.")
+
+
+def not_told(db, waiting) -> dict:
+    """Нові адреси, які не перевірити, бо сайт не пускає: кому про це ще не писали (meta wait_told:<chat> = адреса)."""
+    if not waiting:
+        return {}
+    told = {r["key"][10:]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'wait_told:%'")}
+    return {u["chat_id"]: u for u in waiting if told.get(str(u["chat_id"])) != f"{u['street']}|{u['house']}"}
+
+
 def confirm_address(u, resp, days_of, update, fixes, kb, sv_target, note=None, refused=False):
     """Нова адреса: чи є такий будинок на сайті ДТЕК.
     -> (зміни для users, повідомлення, графік, чи познайомили зі Світлоботом)"""
@@ -252,6 +266,7 @@ def main() -> int:
 
     outbox, updates = {}, {}
     pin_jobs = {}
+    waiting = []  # нові адреси, які не перевірити, бо сайт не пускає
     fix_site = {}  # адреса з ручною групою -> група, яку зараз вказує сайт
 
     def upd(u, **new):
@@ -280,8 +295,10 @@ def main() -> int:
         if u["state"] == "pending":
             if gone:
                 resp = house_without_block(u, resp, users)
-            if resp is None:
-                continue  # помилка запиту — спробуємо наступного разу
+            if resp is None:  # помилка запиту — спробуємо наступного разу
+                if refused:
+                    waiting.append(u)
+                continue
             new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, fixes, kbs[cid], sv_target, note, refused)
             upd(u, **new)
             if new["state"] == "active":
@@ -353,6 +370,9 @@ def main() -> int:
             if last != (u["warned"] or ""):
                 upd(u, warned=last)
 
+    waiting = not_told(db, waiting)
+    outbox.update({cid: [(wait_text(u), None)] for cid, u in waiting.items()})
+
     # ---------- повідомлення адміна всім активним (/broadcast)
     broadcast = json.loads(bc_raw) if bc_raw else None
     bc_ids = [u["chat_id"] for u in broadcast_targets(broadcast, users)] if broadcast else []
@@ -377,6 +397,12 @@ def main() -> int:
             upd(u, state="stopped")
             log(f"{anon(cid)}: заблокував бота — відписано")
     apply_updates(db, list(updates.values()))
+    told = [{"k": f"wait_told:{c}", "v": f"{u['street']}|{u['house']}"} for c, u in waiting.items() if results.get(c) == "ok"]
+    if told:
+        db.q("INSERT INTO meta (key, value) SELECT json_extract(j.value, '$.k'), json_extract(j.value, '$.v') "
+             "FROM json_each(?) j WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             json.dumps(told, ensure_ascii=False))
+        log(f"Нові адреси чекають на сайт: написали про це {len(told)}")
     try:
         if not no_schedule:
             group_fix_after(db, fixes, fix_site, houses_by_street)

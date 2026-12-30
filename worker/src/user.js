@@ -18,12 +18,17 @@ export async function showNow(env, chatId, user) {
   return send(env, chatId, text, { reply_markup: kbFor(user) });
 }
 
+// Адреса ще не підтверджена. Сайт ДТЕК не пускає перевірку (meta site_refused) — чекати, можливо, доведеться довго
+export const pendingText = async (env) => (await getMeta(env, "site_refused"))
+  ? "⏳ Адреса ще чекає на перевірку: сайт ДТЕК зараз недоступний для бота. Я напишу, щойно її перевірю."
+  : "⏳ Адреса ще перевіряється, зачекайте трохи.";
+
 export async function showStatus(env, chatId, user) {
   if (!user || user.state === "awaiting_street" || user.state === "awaiting_house") {
     return send(env, chatId, "Спершу вкажіть адресу — /address");
   }
   if (user.state === "pending") {
-    return send(env, chatId, "⏳ Адреса ще перевіряється, зачекайте трохи.");
+    return send(env, chatId, await pendingText(env));
   }
   if (user.state === "stopped") {
     return send(env, chatId, "Ви відписані від сповіщень. /start — підписатися знову.");

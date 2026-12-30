@@ -856,6 +856,34 @@ class NoScheduleTest(unittest.TestCase):
             self.assertNotIsInstance(cm.exception, dtek_site.SiteRefused)
             self.assertEqual(page.visits, 3)
 
+    def test_waiting_address_told_once(self):
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+        full = check.fetch_site
+        self.add(1)
+        self.run_at(9, 0)
+        patch("fetch_site", refuse)
+        self.add(2, state="pending")
+        self.add(3, state="pending", house="9")
+        text = ("📍 просп. Зразківський, 9\n\n⏳ Сайт ДТЕК зараз недоступний для бота, тому перевірка адреси затримується. "
+                "Адресу збережено, я напишу, щойно буде результат.")
+        self.run_gone(DAY + timedelta(hours=9, minutes=10), check.BLOCK_GONE)
+        self.assertEqual([plain(t) for t in self.texts(3)], [text])
+        self.assertNotIn("затримується", " ".join(self.texts(1) + self.texts(2)))   # сусідня адреса підтвердилась одразу
+        self.run_gone(DAY + timedelta(hours=9, minutes=20), check.BLOCK_GONE)
+        self.assertEqual(self.texts(3), [])                  # лише раз
+        self.con.execute("UPDATE users SET house = '11' WHERE chat_id = 3")
+        self.con.commit()
+        self.run_gone(DAY + timedelta(hours=9, minutes=30), check.BLOCK_GONE)
+        self.assertIn("Зразківський, 11", plain(self.texts(3)[0]))   # інша адреса — ще раз
+        # звичайний збій пошуку, коли сайт працює, — мовчимо, як і раніше
+        self.con.execute("DELETE FROM meta WHERE key = 'site_refused'")
+        self.con.commit()
+        patch("fetch_site", lambda streets, pending=(), known_empty=False:
+              {**full(streets), "houses": {s: {"error": "HTTP 500: x"} for s in streets}})
+        self.run_gone(DAY + timedelta(hours=9, minutes=40), 0)
+        self.assertEqual(self.texts(3), [])
+
     def test_refusal_details_masked(self):
         class R:
             all_headers = lambda self: {"server": "nginx", "x-iinfo": "секрет", "set-cookie": "sess_1=abc123; path=/\nvid=zzz"}
