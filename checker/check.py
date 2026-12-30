@@ -25,7 +25,8 @@ from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, TRY_SIT
 from d1 import D1, ensure_writable
 from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets, SiteRefused
-from schedule import day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
+from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
+from channel import read_channel
 from address import find_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
@@ -128,31 +129,57 @@ def house_without_block(u, resp, users, fixes):
 MANUAL_FACT = Path(__file__).with_name("manual_fact.json")
 
 
-def manual_fact(users):
-    """Сайт не пускає: графік, який адмін скопіював зі свого браузера (DisconSchedule.fact), або None.
-    Беремо, лише якщо в ньому є сьогоднішній день і він не старіший за графік, який користувачі вже мають із сайту."""
-    def at(text):
-        return datetime.strptime(text, "%d.%m.%Y %H:%M")
+def manual_days() -> dict:
+    """Графік, який адмін скопіював зі свого браузера (DisconSchedule.fact): {дата: (час оновлення ДТЕК, {група: години})}."""
     try:
         fact = json.loads(MANUAL_FACT.read_text(encoding="utf-8"))
-        today = today_tomorrow()[0][0]
-        if today not in {day_key(ts) for ts in fact["data"]}:
-            return None
-        seen = [at(t) for t in (last_update([u]) for u in users) if t]
-        return fact if at(fact["update"]) >= max(seen, default=datetime.min) else None
+        at, near = update_time(fact["update"]), {d for d, _ in today_tomorrow()}
+        groups = {g for day in fact["data"].values() for g in day}
+        by_group = {g: days_for(fact, g) for g in groups}
+        return {d: (at, {g: days[d] for g, days in by_group.items() if d in days})
+                for d in {day_key(ts) for ts in fact["data"]} & near}
     except FileNotFoundError:
-        return None
+        return {}
     except Exception as e:  # ручний файл ніколи не має ламати основну перевірку
         log(f"Графік, доданий вручну: помилка {type(e).__name__}: {e}")
-        return None
+        return {}
+
+
+def update_time(text) -> datetime:
+    return datetime.strptime(text, "%d.%m.%Y %H:%M")
+
+
+def backup_schedules(db, users, now):
+    """Сайт не пускає: графік із каналу або доданий вручну — що новіше для кожного дня.
+    Старіший за графік, який люди вже мають (із сайту чи каналу), його не замінює — лише доповнює дні й групи,
+    яких у людей немає. -> ({група: {дата: години}}, час під графіком) або (None, None)."""
+    manual, channel = manual_days(), read_channel(db, now)
+    best = {d: max((s[d] for s in (manual, channel) if d in s), key=lambda x: x[0]) for d in {*manual, *channel}}
+    if not best:
+        return None, None
+    for d, (at, _) in sorted(best.items()):
+        log(f"Графік на {d}: {'із каналу' if channel.get(d, (None,))[0] == at else 'доданий вручну'}, {at:%d.%m %H:%M}")
+    seen = max((t for t in (last_update([u]) for u in users) if t), key=update_time, default=None)
+    seen_at = update_time(seen) if seen else datetime.min
+    out = known_schedules(users)
+    for d, (at, groups) in best.items():
+        for g, hours in groups.items():
+            days = out.setdefault(g, {})
+            if at >= seen_at or d not in days:
+                days[d] = hours
+    at = max(at for at, _ in best.values())
+    if at <= seen_at:  # той самий час — лишаємо підпис, який люди вже бачать
+        return out, seen
+    from_channel = any(channel.get(d, (None,))[0] == at for d in best)
+    return out, (PostTime if from_channel else str)(f"{at:%d.%m.%Y %H:%M}")
 
 
 def last_update(users) -> str:
-    """Час «Оновлено ДТЕК» з останнього збереженого графіка (він спільний для всіх)."""
+    """Час «Оновлено ДТЕК» (або «Оновлено» — із каналу) з останнього збереженого графіка (він спільний для всіх)."""
     for u in users:
-        m = re.search(r"Оновлено ДТЕК: (\d[^<]*)</i>", u["last_text"] or "")
+        m = re.search(r"Оновлено( ДТЕК)?: (\d[^<]*)</i>", u["last_text"] or "")
         if m:
-            return m[1]
+            return m[2] if m[1] else PostTime(m[2])
     return ""
 
 
@@ -261,17 +288,14 @@ def main() -> int:
     fact = site.get("fact") or {}
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
-    manual = manual_fact(users) if refused else None
-    if manual:
-        log(f"Беремо графік, доданий вручну (ДТЕК: {manual['update']})")
-        fact = manual
-    no_schedule = not fact.get("data")  # сторінка справна, але графіка ДТЕК ще не виклав
+    backup, backup_update = backup_schedules(db, users, now) if refused else (None, None)
+    no_schedule = not fact.get("data") and not backup  # сторінка справна, але графіка ДТЕК ще не виклав
     gone = bool(site.get("gone"))
     if gone and not refused:
         log("⚠️ На сторінці ДТЕК немає блоку графіка й пошуку адреси — працюємо з останнім відомим графіком")
     elif no_schedule and not refused:
         log("Графіка на сайті ДТЕК поки немає — працюємо без нього")
-    update = fact.get("update") or last_update(users)
+    update = backup_update or fact.get("update") or last_update(users)
     houses_by_street = {s: r for s, r in (site.get("houses") or {}).items() if not r.get("error")}
     for s, r in (site.get("houses") or {}).items():
         if r.get("error"):
@@ -292,6 +316,8 @@ def main() -> int:
     known = known_schedules(users) if no_schedule else {}
 
     def days_of(group):
+        if backup:
+            return backup.get(group, {})
         return known.get(group, {}) if no_schedule else days_for(fact, group)
 
     outbox, updates = {}, {}

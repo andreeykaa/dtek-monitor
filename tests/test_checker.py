@@ -19,9 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
-import address, banner, broadcast, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn  # noqa: E401,E402
+import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn  # noqa: E401,E402
 
-MODULES = (address, banner, broadcast, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn)
+MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn)
 
 
 def patch(name, value):
@@ -103,9 +103,9 @@ class CheckerTest(unittest.TestCase):
                     "banner": self.banner}
 
         self.patches = {"D1": d1.D1, "tg_send": telegram.tg_send, "fetch_site": dtek_site.fetch_site,
-                        "datetime": config.datetime, "log": config.log}
+                        "datetime": config.datetime, "log": config.log, "fetch": channel.fetch}
         for name, fake in (("D1", FakeD1), ("tg_send", fake_send), ("fetch_site", fake_site),
-                           ("datetime", FrozenDT), ("log", lambda m: None)):
+                           ("datetime", FrozenDT), ("log", lambda m: None), ("fetch", lambda url: "")):
             patch(name, fake)
         self.patches["LIMITER"] = telegram.LIMITER
         patch("LIMITER", telegram.RateLimiter(100_000))  # у тестах без ліміту Telegram
@@ -989,6 +989,72 @@ class NoScheduleTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 1)
         at(50)
         self.assertEqual(self.texts(1), [])                  # лише раз
+
+    def test_channel_while_refused(self):
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+
+        def post(n, at, day, g33, groups=60):
+            rows = "<br/>".join(f"Група {g}: {g33 if g == 33 else '01:00-02:30'}" for g in range(1, groups + 1))
+            return (f'<div data-post="esvitlo_kyiv_ua/{n}"><div class="x js-message_text" dir="auto"><b>💡Графік відключення світла</b>'
+                    f'<br/>📆 {day:%d.%m.%Y}ㅤ<br/><br/>{rows}</div>'
+                    f'<time datetime="{at.isoformat()}"></time></div>')
+        full, tomorrow = check.fetch_site, DAY + timedelta(days=1)
+        admin = config.ADMIN_ID
+        patch("ADMIN_ID", "42")
+        self.addCleanup(patch, "ADMIN_ID", admin)
+        old = check.MANUAL_FACT
+        self.addCleanup(lambda: setattr(check, "MANUAL_FACT", old))
+        check.MANUAL_FACT = Path("/nonexistent.json")
+        self.add(1)
+        self.add(42)
+        self.run_at(10, 5)                                   # із сайту: «Оновлено ДТЕК» 10:00
+        before = self.row(1)["last_days"]
+        patch("fetch_site", refuse)
+        run = lambda h, m: self.run_gone(DAY + timedelta(hours=h, minutes=m), check.BLOCK_GONE)
+
+        def pages(*posts):
+            patch("fetch", lambda url: "".join(posts))
+        stale = post(1, DAY + timedelta(hours=8), DAY, "00:00-24:00")
+        pages(stale)                                         # старіший за графік із сайту
+        run(10, 10)
+        self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
+        self.assertIn("Оновлено ДТЕК: 17.11.2026 10:00", self.row(1)["last_text"])
+        nxt = post(2, DAY + timedelta(hours=20), tomorrow, "02:00-09:00, 12:30-19:30, 23:00-24:00")
+        pages(stale, nxt)                                    # графік на завтра; сьогоднішній лишається відомий
+        run(20, 10)
+        self.assertEqual(len(self.texts(1)), 1)
+        self.assertIn("З'явився графік на завтра", self.texts(1)[0])
+        self.assertIn("🔴 12:30–19:30 · без світла 7 год", self.texts(1)[0])
+        self.assertIn("Оновлено: 17.11.2026 20:00 · сайт", self.texts(1)[0])
+        self.assertEqual(json.loads(self.row(1)["last_days"])[DAY.date().isoformat()], TODAY)
+        run(20, 20)
+        self.assertEqual(self.texts(1), [])                  # лише раз
+        self.assertIn("Оновлено: 17.11.2026 20:00", self.row(1)["last_text"])
+        # зіпсований допис: людям нічого, адміну — один раз
+        pages(stale, nxt, post(3, DAY + timedelta(hours=21), tomorrow, "00:00-24:00", groups=59))
+        run(21, 10)
+        self.assertEqual(self.texts(1), [])
+        self.assertEqual([("груп 59 замість 60" in t) for t in self.texts("42")], [True])
+        run(21, 20)
+        self.assertEqual(self.texts("42"), [])
+        # змінений графік на сьогодні
+        pages(stale, nxt, post(4, DAY + timedelta(hours=21, minutes=25), DAY, "00:00-24:00"))
+        run(21, 30)
+        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+        # сайт пустив — знову він
+        patch("fetch_site", full)
+        self.run_at(22, 10)
+        self.assertIn("Оновлено ДТЕК: 17.11.2026 10:00", self.row(1)["last_text"])
+
+    def test_channel_hours(self):
+        h = channel.hours_of("00:00-00:30, 02:00–09:00, 23:30-24:00")
+        self.assertEqual((h[0], h[1], h[2], h[8], h[9], h[23]), ("first", "yes", "no", "no", "yes", "second"))
+        self.assertEqual(schedule.describe(h), "00:00–00:30, 02:00–09:00, 23:30–24:00")
+        self.assertEqual(channel.hours_of(" відключень немає"), ["yes"] * 24)
+        for bad in ("", "9-12", "09:15-12:00", "12:00-09:00", "02:00-25:00", "графік уточнюється"):
+            with self.assertRaises(ValueError, msg=bad):
+                channel.hours_of(bad)
 
     def test_group_fix_confirms_waiting_address(self):
         def refuse(streets, pending=(), known_empty=False):

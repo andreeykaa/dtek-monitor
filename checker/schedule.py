@@ -16,6 +16,10 @@ WEEKDAYS = ["пн", "вт", "ср", "чт", "пт", "сб", "нд"]
 WEEKDAYS_FULL = ["понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота", "неділя"]
 
 
+class PostTime(str):
+    """Час поста в каналі, а не оновлення на сайті ДТЕК: під графіком пишемо «Оновлено», без «ДТЕК»."""
+
+
 def day_key(ts) -> str:
     return datetime.fromtimestamp(int(ts), KYIV).date().isoformat()
 
@@ -191,7 +195,8 @@ def header_html(title, street, house, group):
 
 def footer_html(update):
     upd = html.escape(update) if update else "—"
-    return f'<i>Оновлено ДТЕК: {upd}</i> · <a href="{URL}">сайт</a>'
+    label = "Оновлено" if isinstance(update, PostTime) else "Оновлено ДТЕК"
+    return f'<i>{label}: {upd}</i> · <a href="{URL}">сайт</a>'
 
 
 def today_tomorrow():
