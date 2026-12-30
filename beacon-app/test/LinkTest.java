@@ -17,8 +17,9 @@ public class LinkTest {
         String base = "https://bot.example.dev/beacon/" + key + "/";
         eq(Link.base(base + "on"), base);
         eq(Link.base("  " + base + "off\n"), base);
-        eq(Link.url(base, true), base + "on");
-        eq(Link.url(base, false), base + "off");
+        eq(Link.url(base, true, -1), base + "on");
+        eq(Link.url(base, false, 0), base + "off?ago=0");
+        eq(Link.url(base, true, 240), base + "on?ago=240");
         for (String bad : new String[] {null, "", "привіт", base, base + "on/x", base.replace("https", "http") + "on",
                 "https://bot.example.dev/beacon/" + key.substring(1) + "/on", base + "on " + base + "off"}) {
             eq(Link.base(bad), null);

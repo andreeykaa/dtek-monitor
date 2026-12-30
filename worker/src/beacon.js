@@ -39,16 +39,18 @@ export async function onBeaconAdd(env, chatId, origin) {
   );
 }
 
-export async function onBeaconSignal(env, key, on) {
+// ago — скільки секунд тому змінилося живлення: без зв'язку (роутер вантажиться) сигнал приходить пізніше за саму подію
+export async function onBeaconSignal(env, key, on, ago = null) {
   if (key !== (await getMeta(env, "beacon_key"))) return new Response("forbidden", { status: 403 });
   const now = new Date().toISOString();
-  // одним запитом: since змінюється лише разом зі станом
+  const since = /^\d{1,7}$/.test(ago ?? "") ? new Date(Date.now() - ago * 1000).toISOString() : now;
+  // одним запитом: since змінюється лише разом зі станом і не буває раніше за попередній сигнал (тоді стан був ще інший)
   await env.DB.prepare(
-    "INSERT INTO meta (key, value) VALUES ('beacon_sig', json_object('on', ?1, 'since', ?2, 'at', ?2)) " +
+    "INSERT INTO meta (key, value) VALUES ('beacon_sig', json_object('on', ?1, 'since', ?3, 'at', ?2)) " +
       "ON CONFLICT(key) DO UPDATE SET value = json_object('on', ?1, 'since', " +
-      "CASE WHEN json_extract(meta.value, '$.on') = ?1 THEN json_extract(meta.value, '$.since') ELSE ?2 END, 'at', ?2)"
+      "CASE WHEN json_extract(meta.value, '$.on') = ?1 THEN json_extract(meta.value, '$.since') ELSE max(?3, json_extract(meta.value, '$.at')) END, 'at', ?2)"
   )
-    .bind(on ? 1 : 0, now)
+    .bind(on ? 1 : 0, now, since)
     .run();
   return new Response("ok", { headers: { "cache-control": "no-store" } });
 }

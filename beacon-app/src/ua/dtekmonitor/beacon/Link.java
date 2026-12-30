@@ -18,8 +18,9 @@ final class Link {
         return m.matches() ? m.group(1) : null;
     }
 
-    static String url(String base, boolean plugged) {
-        return base + (plugged ? "on" : "off");
+    /** agoSec — скільки секунд тому змінилося живлення; менше нуля — невідомо. */
+    static String url(String base, boolean plugged, long agoSec) {
+        return base + (plugged ? "on" : "off") + (agoSec < 0 ? "" : "?ago=" + agoSec);
     }
 
     /** Через скільки хвилин надсилати знову: пульс, а після невдач поспіль — 1, 2, 4, далі як пульс. */

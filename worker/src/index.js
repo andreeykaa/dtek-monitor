@@ -45,7 +45,9 @@ export default {
       return new Response("ok");
     }
     const beacon = url.pathname.match(BEACON_PATH);
-    if (beacon && ["GET", "POST"].includes(request.method)) return onBeaconSignal(env, beacon[1], beacon[2] === "on");
+    if (beacon && ["GET", "POST"].includes(request.method)) {
+      return onBeaconSignal(env, beacon[1], beacon[2] === "on", url.searchParams.get("ago"));
+    }
     return new Response("ДТЕК Монітор працює", { headers: { "content-type": "text/plain; charset=utf-8" } });
   },
 };

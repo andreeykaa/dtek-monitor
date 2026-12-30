@@ -1358,6 +1358,28 @@ describe("маячок", () => {
     assert.equal(meta("beacon_key"), key);
   });
 
+  test("ago: справжній час події, але не раніше за попередній сигнал", async () => {
+    await create();
+    const sig = () => JSON.parse(meta("beacon_sig"));
+    const agoMin = () => Math.round((Date.now() - Date.parse(sig().since)) / 60000);
+    await signal("off");
+    pass(60);
+    await signal("on?ago=240");
+    assert.equal(sig().on, 1);
+    assert.equal(agoMin(), 4);
+    assert.ok(Date.now() - Date.parse(sig().at) < 5000);
+    await signal("on?ago=0"); // пульс часу не змінює
+    assert.equal(agoMin(), 4);
+    pass(10);
+    await signal("off?ago=3000"); // 50 хв тому світло ще було — беремо час останнього сигналу
+    assert.equal(agoMin(), 10);
+    for (const bad of ["-5", "abc", "99999999", "1e3", ""]) {
+      pass(10);
+      await signal(`${sig().on ? "off" : "on"}?ago=${bad}`);
+      assert.equal(agoMin(), 0, bad);
+    }
+  });
+
   test("чужий ключ не приймаємо", async () => {
     assert.equal((await hit(`/beacon/${"0".repeat(48)}/off`)).status, 403); // маячка ще немає
     await create();

@@ -27,6 +27,7 @@ public class BeaconService extends Service {
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile boolean plugged;
+    private volatile long changedAt = -1; // коли змінилося живлення (elapsedRealtime); -1 — не бачили
     private volatile int failures;
     private boolean ready;
 
@@ -49,10 +50,7 @@ public class BeaconService extends Service {
     private final BroadcastReceiver battery = new BroadcastReceiver() {
         @Override
         public void onReceive(Context c, Intent i) {
-            boolean now = Store.plugged(i);
-            if (now == plugged) return;
-            plugged = now;
-            signal();
+            if (setPlugged(Store.plugged(i), false)) signal();
         }
     };
 
@@ -82,9 +80,9 @@ public class BeaconService extends Service {
         }
         String action = intent == null ? null : intent.getAction();
         // подія приходить раніше, ніж система оновлює стан батареї, тож віримо події
-        if (Intent.ACTION_POWER_CONNECTED.equals(action)) plugged = true;
-        else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) plugged = false;
-        else plugged = Store.plugged(this);
+        if (Intent.ACTION_POWER_CONNECTED.equals(action)) setPlugged(true, true);
+        else if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) setPlugged(false, true);
+        else setPlugged(Store.plugged(this), false);
         signal();
         return START_STICKY;
     }
@@ -102,6 +100,19 @@ public class BeaconService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    /** event — система щойно повідомила про зміну: це її час, навіть якщо службу запустила саме ця подія. */
+    private boolean setPlugged(boolean now, boolean event) {
+        boolean changed = now != plugged;
+        if (changed || (event && changedAt < 0)) changedAt = SystemClock.elapsedRealtime();
+        plugged = now;
+        return changed;
+    }
+
+    private long agoSec() {
+        long at = changedAt;
+        return at < 0 ? -1 : (SystemClock.elapsedRealtime() - at) / 1000;
     }
 
     private ConnectivityManager connectivity() {
@@ -126,7 +137,7 @@ public class BeaconService extends Service {
         int result = Sender.NO_CONNECTION;
         for (int i = 1; i <= TRIES; i++) {
             boolean state = plugged; // завжди найсвіжіший стан
-            result = Sender.send(Link.url(base, state));
+            result = Sender.send(Link.url(base, state, agoSec()));
             if (result == Sender.OK && state == plugged) break;
             if (result == Sender.BAD_LINK) break;
             if (i < TRIES && result != Sender.OK) SystemClock.sleep(3000L * i);
