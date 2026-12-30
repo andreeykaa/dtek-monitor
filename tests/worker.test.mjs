@@ -747,6 +747,21 @@ describe("адмін: /broadcast і /stats", () => {
     fx = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'group_fix'").get().value);
     assert.deepEqual(fx, { "просп. Зразківський|9": null });
   });
+  test("/group_fix: адреса, що чекає на перевірку, — угорі; у розсилці будинку її немає", async () => {
+    addActive(ADMIN);
+    addActive(2, { house: "9" });
+    db.prepare("UPDATE users SET state = 'pending' WHERE chat_id = 2").run();
+    await msg(ADMIN, "/group_fix");
+    await tap(ADMIN, "gfa");
+    const kb = last().reply_markup.inline_keyboard;
+    assert.match(kb[0][0].text, /^⏳ просп\. Зразківський, 9/);
+    await tap(ADMIN, kb[0][0].callback_data);
+    await msg(ADMIN, "3");
+    const fx = JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'group_fix'").get().value);
+    assert.deepEqual(fx, { "просп. Зразківський|9": "GPV3.1" });
+    await msg(ADMIN, "/broadcast_house");
+    assert.doesNotMatch(JSON.stringify(last().reply_markup), /Зразківський, 9/);
+  });
   test("/stats рахує стани", async () => {
     addActive(ADMIN, { warn: 1 });
     addActive(1);

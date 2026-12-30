@@ -110,8 +110,9 @@ def known_schedules(users) -> dict:
     return {g: json.loads(Counter(v).most_common(1)[0][0]) for g, v in seen.items()}
 
 
-def house_without_block(u, resp, users):
-    """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група від сусідів із того самого будинку.
+def house_without_block(u, resp, users, fixes):
+    """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група, закріплена адміном (/group_fix),
+    або від сусідів із того самого будинку.
     None — дізнатися нема звідки, адреса чекає далі."""
     houses = (resp or {}).get("data") or {}
     key = find_house(houses, u["house"]) if houses else None
@@ -119,6 +120,8 @@ def house_without_block(u, resp, users):
         return resp
     near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
             if x["state"] == "active" and x["street"] == u["street"] and x["grp"]}
+    near.update({k.split("|", 1)[1]: {"sub_type_reason": [g]} for k, g in fixes.items()
+                 if g and k.split("|", 1)[0] == u["street"]})
     return {"data": near} if near and find_house(near, u["house"]) else None
 
 
@@ -321,7 +324,7 @@ def main() -> int:
 
         if u["state"] == "pending":
             if gone:
-                resp = house_without_block(u, resp, users)
+                resp = house_without_block(u, resp, users, fixes)
             if resp is None:  # помилка запиту — спробуємо наступного разу
                 if refused:
                     waiting.append(u)

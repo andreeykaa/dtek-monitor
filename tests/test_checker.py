@@ -990,6 +990,22 @@ class NoScheduleTest(unittest.TestCase):
         at(50)
         self.assertEqual(self.texts(1), [])                  # лише раз
 
+    def test_group_fix_confirms_waiting_address(self):
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+        self.add(1)
+        self.run_at(9, 0)
+        patch("fetch_site", refuse)
+        self.add(3, state="pending", house="9")
+        self.run_gone(DAY + timedelta(hours=9, minutes=10), check.BLOCK_GONE)
+        self.assertEqual(self.row(3)["state"], "pending")
+        key = f"{self.row(3)['street']}|9"
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('group_fix', ?)", (json.dumps({key: "GPV33.1"}),))
+        self.con.commit()
+        self.run_gone(DAY + timedelta(hours=9, minutes=20), check.BLOCK_GONE)
+        self.assertEqual((self.row(3)["state"], self.row(3)["grp"]), ("active", "GPV33.1"))
+        self.assertIn("Адресу підтверджено", self.texts(3)[0])
+
     def test_manual_fact_file(self):
         """Справжній файл: усі групи, 24 години, відомі значення."""
         fact = json.loads(check.MANUAL_FACT.read_text(encoding="utf-8"))

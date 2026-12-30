@@ -7,18 +7,22 @@ import { triggerCheck } from "./github.js";
 
 export const broadcastHtml = (body) => `📢 <b>ДТЕК Монітор</b>\n\n${esc(body)}`;
 
-// Адреси з активними користувачами — кнопками. purpose: bh (розсилка будинку) | gf (ручна група) | sv_add (Світлобот)
+// Адреси з активними користувачами — кнопками; для ручної групи ще й ті, що чекають на перевірку (⏳, угорі):
+// закріплена група підтверджує їх, поки сайт ДТЕК недоступний. purpose: bh (розсилка будинку) | gf (ручна група) | sv_add (Світлобот)
 export async function askAddress(env, chatId, purpose, extra, title) {
   const { results } = await env.DB.prepare(
-    "SELECT street, house, count(*) AS n FROM users WHERE state = 'active' AND street IS NOT NULL AND house IS NOT NULL " +
-      "GROUP BY street, house ORDER BY n DESC, street, house LIMIT 40"
-  ).all();
+    "SELECT street, house, count(*) AS n, max(state = 'pending') AS waits FROM users " +
+      "WHERE (state = 'active' OR (state = 'pending' AND ?)) AND street IS NOT NULL AND house IS NOT NULL " +
+      "GROUP BY street, house ORDER BY waits DESC, n DESC, street, house LIMIT 40"
+  )
+    .bind(purpose === "gf" ? 1 : 0)
+    .all();
   if (!results.length) return send(env, chatId, "Немає жодної адреси з активними користувачами.");
   await setMeta(env, `pick:${chatId}`, JSON.stringify({ purpose, extra, list: results.map((r) => [r.street, r.house]) }));
   return send(env, chatId, title, {
     reply_markup: {
       inline_keyboard: [
-        ...results.map((r, i) => [{ text: `${r.street}, ${r.house} — ${r.n}`, callback_data: `pk:${i}` }]),
+        ...results.map((r, i) => [{ text: `${r.waits ? "⏳ " : ""}${r.street}, ${r.house} — ${r.n}`, callback_data: `pk:${i}` }]),
         [{ text: "Скасувати", callback_data: "pk:no" }],
       ],
     },
