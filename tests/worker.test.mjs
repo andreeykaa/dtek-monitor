@@ -467,7 +467,7 @@ describe("аварійний режим: /emergency_on, /emergency_off", () => {
     const days = JSON.stringify({ "2026-12-10": Array(24).fill("yes") });
     const fact = { src: SRC, on: false, date: "2026-12-10", minute: 14 * 60 };
     const t = plain({ text: factText(fact, days, new Date("2026-12-10T13:00:00Z"), true) });
-    assert.match(t, /^🔴 Світла немає з 14:00 — .*\n🚨 Графіки зараз не діють$/);
+    assert.match(t, /^🔴 Світла немає з 14:00 — .*\n⏱ Уже 1 год\n🚨 Графіки зараз не діють$/);
   });
 });
 
@@ -1028,7 +1028,7 @@ describe("Світлобот (пробний режим)", () => {
     const days = JSON.stringify({ "2026-12-06": Array.from({ length: 24 }, (_, i) => (i >= 17 && i < 20 ? "no" : i === 16 ? "second" : i === 20 ? "first" : "yes")) });
     const [off, on] = parseSvitlo(OFF + ON);
     const s = scheduleAt(days, off.date, off.minute);
-    assert.match(svitloText(off, s, SRC), /🔴 <b>Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n📅 За графіком світла не буде до 20:30 \(відключення 16:30–20:30\)/);
+    assert.match(svitloText(off, s, SRC), /🔴 <b>Світло зникло о 16:34 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n⏱ Світло було 17 год 41 хв\n📅 За графіком світла не буде до 20:30 \(відключення 16:30–20:30\)/);
     assert.match(svitloText(on, null, SRC, days), /🟢 <b>Світло з'явилося о 20:41 — за даними Світлобота на сусідньому будинку \(вул\. Зразківська, 4\)<\/b>\n⏱ Світла не було 4 год 6 хв\n📅 Сьогодні відключень за графіком більше немає/);
     const morning = { ...off, minute: 9 * 60 + 6 };
     assert.match(svitloText(morning, scheduleAt(days, off.date, morning.minute), SRC), /📅 За графіком світло мало бути до 16:30 — це відключення поза графіком/);
@@ -1076,6 +1076,31 @@ describe("Світлобот (пробний режим)", () => {
     assert.equal(sv.id, 257);
     assert.equal(sv.on, true);
     assert.equal(sv.ev.minute, 20 * 60 + 41);
+    // «Світло було …» — теж від 20:41, а не від блимання
+    page += post(258, "2026-12-06T20:12:00+00:00", "🔴 22:09 Світло зникло", "🕓 Воно було 1год");
+    await svitlo();
+    assert.match(plain(last()), /зникло о 22:09 .*\n⏱ Світло було 1 год 28 хв/);
+  });
+
+  test("після перерви в читанні каналу тривалість — від Світлобота", async () => {
+    page = OFF + ON;
+    await svitlo();
+    page = "";
+    await svitlo();
+    page = OFF + ON + post(258, "2026-12-06T20:12:00+00:00", "🔴 22:09 Світло зникло", "🕓 Воно було 1год");
+    await svitlo();
+    assert.match(plain(last()), /зникло о 22:09 .*\n⏱ Світло було 1 год(\n|$)/);
+  });
+
+  test("скільки триває: «Коли світло?» і невідома тривалість", () => {
+    const at = new Date(Date.UTC(2026, 11, 10, 16, 43)); // 18:43 Київ
+    const text = (date, minute, on = false) => plain({ text: factText({ src: SRC, on, date, minute }, null, at, true) });
+    assert.match(text("2026-12-10", 17 * 60 + 28), /^🔴 Світла немає з 17:28 — .*\n⏱ Уже 1 год 15 хв\n🚨 Графіки зараз не діють$/);
+    assert.match(text("2026-12-09", 16 * 60 + 26, true), /^🟢 Світло є з 09\.12, 16:26 — .*\n⏱ Уже 1 д 2 год 17 хв\n/);
+    assert.match(text("2026-12-09", 18 * 60 + 43), /⏱ Уже 1 д\n/);
+    assert.match(text("2026-12-10", 18 * 60 + 43), /⏱ Уже менше хвилини\n/);
+    const off = { on: false, date: "2026-12-10", minute: 17 * 60 + 28, dur: null };
+    assert.doesNotMatch(svitloText(off, null, SRC), /⏱/);
   });
 
   test("сторінка без повідомлень про світло — своя причина", async () => {
@@ -1169,7 +1194,7 @@ describe("Світлобот (пробний режим)", () => {
     const at2 = new Date(Date.UTC(2026, 11, 11, 10, 5)); // 12:05 Київ
     assert.match(
       plain({ text: factText({ src: SRC, on: true, date: "2026-12-10", minute: 18 * 60 + 43 }, d2, at2) }),
-      /🟢 Світло є з 10\.12, 18:43 — .*\n📅 За графіком відключення з 22:30 учора до 14:00 сьогодні, але світло поки не вимикали — можуть вимкнути будь-якої миті$/
+      /🟢 Світло є з 10\.12, 18:43 — .*\n⏱ Уже 17 год 22 хв\n📅 За графіком відключення з 22:30 учора до 14:00 сьогодні, але світло поки не вимикали — можуть вимкнути будь-якої миті$/
     );
     // світло дали вчора о 23:10, посеред відключення — «дали раніше»
     assert.match(

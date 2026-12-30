@@ -38,6 +38,12 @@ export const fmtLeft = (min) => {
   return [h && `${h} год`, m && `${m} хв`].filter(Boolean).join(" ") || "менше хвилини";
 };
 
+// Скільки триває чи тривало: понад добу — з днями («1 д 2 год 17 хв»)
+export const fmtDur = (min) => {
+  const d = Math.floor(min / 1440), rest = min % 1440;
+  return d ? `${d} д${rest ? ` ${fmtLeft(rest)}` : ""}` : fmtLeft(rest);
+};
+
 const fmtLen = (halves) => (halves === 1 ? "30 хв" : `${String(halves / 2).replace(".", ",")} год`);
 
 const STATE = {

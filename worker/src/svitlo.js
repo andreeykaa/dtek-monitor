@@ -7,7 +7,7 @@ import { addrText } from "./ui.js";
 import { esc, send } from "./telegram.js";
 import { setMeta, getMeta } from "./db.js";
 import { getEmergency } from "./emergency.js";
-import { kyivNow, hmMin, scheduleAt } from "./schedule.js";
+import { kyivNow, kyivMs, hmMin, scheduleAt, MIN } from "./schedule.js";
 import { parseSvitlo, svitloText, svitloIntro } from "./svitlo-text.js";
 
 export const SVITLO_FRESH_MIN = 10; // скільки хвилин вважаємо фактичний стан свіжим після останнього успішного читання
@@ -172,10 +172,17 @@ async function onSvitloSource(env, src, budget) {
     const opt = quiet ? { disable_notification: true } : {};
     // графіки не діють — лише факт, без рядків «за графіком»
     const emergency = await getEmergency(env);
+    // «Світло було …» рахуємо від часу, який бачили мешканці: Світлобот рахує від останнього блимання, про яке ми мовчали.
+    // Після перерви в читанні каналу могли пропустити справжні відключення — тоді віримо Світлоботу
+    const ev = { ...last };
+    if (!last.on && prev.ev && !fail) {
+      const dur = Math.round((kyivMs(last.date, last.minute) - kyivMs(prev.ev.date, prev.ev.minute)) / MIN);
+      if (dur >= 0) ev.dur = dur;
+    }
     const textFor = (days, trial) =>
       emergency
-        ? svitloText(last, null, src, null, trial, true)
-        : svitloText(last, scheduleAt(days, last.date, last.minute), src, days, trial);
+        ? svitloText(ev, null, src, null, trial, true)
+        : svitloText(ev, scheduleAt(days, last.date, last.minute), src, days, trial);
     let items;
     if (src.live) {
       items = (await svitloRecipients(env, src)).map((u) => ({

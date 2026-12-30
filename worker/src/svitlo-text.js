@@ -11,6 +11,9 @@ import {
   untilTime,
   range,
   fmtLeft,
+  fmtDur,
+  kyivMs,
+  MIN,
   daysHalves,
   hmMin,
 } from "./schedule.js";
@@ -86,10 +89,10 @@ export function svitloText(ev, sched, src, lastDaysJson = null, trial = false, e
     if (sched?.kind === "-") line = `📅 За графіком світла не буде до ${untilTime(sched.to)} (відключення ${range(sched.from, sched.to)})`;
     else if (sched?.kind === "?") line = `📅 За графіком можливе відключення ${range(sched.from, sched.to)}`;
     else if (sched?.kind === "+") line = `📅 За графіком світло мало бути до ${untilTime(sched.to)} — це відключення поза графіком`;
-    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} ${from}</b>` + (line ? `\n${line}` : "");
+    return head + `🔴 <b>Світло зникло о ${hmMin(ev.minute)} ${from}</b>` + (ev.dur != null ? `\n⏱ Світло було ${fmtDur(ev.dur)}` : "") + (line ? `\n${line}` : "");
   }
   const lines = [`🟢 <b>Світло з'явилося о ${hmMin(ev.minute)} ${from}</b>`];
-  if (ev.dur != null) lines.push(`⏱ Світла не було ${fmtLeft(ev.dur)}`);
+  if (ev.dur != null) lines.push(`⏱ Світла не було ${fmtDur(ev.dur)}`);
   const next = lastDaysJson ? nextOutageLine(lastDaysJson, ev.date, ev.minute) : "";
   if (next) lines.push(next);
   if (emergency) lines.push(EMERGENCY_BACK_LINE);
@@ -137,9 +140,11 @@ const EMERGENCY_FACT_LINE = "🚨 Графіки зараз не діють"; //
 export function factText(fact, lastDaysJson, now = new Date(), emergency = false) {
   const k = kyivNow(now);
   const when = fact.date === k.date ? hmMin(fact.minute) : `${fact.date.slice(8, 10)}.${fact.date.slice(5, 7)}, ${hmMin(fact.minute)}`;
-  const head = fact.on
+  const lasts = fmtDur(Math.max(0, Math.floor((now - kyivMs(fact.date, fact.minute)) / MIN)));
+  const title = fact.on
     ? `🟢 <b>Світло є з ${when} — ${esc(svitloSrc(fact.src))}</b>`
     : `🔴 <b>Світла немає з ${when} — ${esc(svitloSrc(fact.src))}</b>`;
+  const head = `${title}\n⏱ Уже ${lasts}`;
   if (emergency) return `${head}\n${EMERGENCY_FACT_LINE}`; // що обіцяє графік — зараз неважливо
   const g = daysHalves(lastDaysJson, k.date);
   if (!g) return head;
