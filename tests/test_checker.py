@@ -11,6 +11,7 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -949,6 +950,54 @@ class NoScheduleTest(unittest.TestCase):
             self.assertEqual(len(visits), n + i)
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_refused'").fetchone()[0], 0)
         self.assertEqual(self.row(3)["state"], "active" if "9" in self.houses else "awaiting_house")
+
+    def test_manual_fact_while_refused(self):
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+
+        def manual(update, hours, day=DAY):
+            day_data = {"GPV33.1": {str(i + 1): v for i, v in enumerate(hours)}}
+            path.write_text(json.dumps({"update": update, "data": {str(int(day.timestamp())): day_data}}), encoding="utf-8")
+        path = Path(tempfile.mkdtemp()) / "manual.json"
+        old = check.MANUAL_FACT
+        self.addCleanup(lambda: setattr(check, "MANUAL_FACT", old))
+        check.MANUAL_FACT = path
+        self.add(1)
+        self.run_at(9, 0)                                    # із сайту: «Оновлено ДТЕК» 10:00
+        before = self.row(1)["last_days"]
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('site_gone', '1')")
+        self.emergency(True)
+        patch("fetch_site", refuse)
+        light = ["yes"] * 24
+        at = lambda m, h=9, d=0: self.run_gone(DAY + timedelta(days=d, hours=h, minutes=m), check.BLOCK_GONE)
+        manual("17.11.2026 08:00", light)                    # старіший за відомий — не беремо
+        at(10)
+        self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
+        manual("17.11.2026 12:00", light, DAY - timedelta(days=1))   # без сьогоднішнього дня
+        at(20)
+        self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
+        path.write_text("{зіпсовано", encoding="utf-8")
+        at(30)
+        self.assertEqual(self.texts(1), [])
+        manual("17.11.2026 12:00", light)
+        self.add(2, state="pending")
+        at(40)
+        self.assertEqual(len(self.texts(1)), 1)
+        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+        self.assertIn("Оновлено ДТЕК: 17.11.2026 12:00", self.texts(1)[0])
+        self.assertEqual(json.loads(self.row(2)["last_days"]), {DAY.date().isoformat(): light})
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 1)
+        at(50)
+        self.assertEqual(self.texts(1), [])                  # лише раз
+
+    def test_manual_fact_file(self):
+        """Справжній файл: усі групи, 24 години, відомі значення."""
+        fact = json.loads(check.MANUAL_FACT.read_text(encoding="utf-8"))
+        for day in fact["data"].values():
+            self.assertEqual(len(day), 60)
+            for hours in day.values():
+                self.assertEqual(set(hours), {str(h) for h in range(1, 25)})
+                self.assertLessEqual(set(hours.values()), set(schedule.HALF))
 
     def test_pin_in_emergency(self):
         u = {"street": "вул. Хрещатик", "house": "7", "grp": "GPV33.1"}

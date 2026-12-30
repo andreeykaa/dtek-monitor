@@ -19,12 +19,13 @@ from collections import Counter
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, TRY_SITE, QUIET_UNTIL, log, anon
 from d1 import D1, ensure_writable
 from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets, SiteRefused
-from schedule import days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
+from schedule import day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from address import find_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
@@ -119,6 +120,28 @@ def house_without_block(u, resp, users):
     near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
             if x["state"] == "active" and x["street"] == u["street"] and x["grp"]}
     return {"data": near} if near and find_house(near, u["house"]) else None
+
+
+MANUAL_FACT = Path(__file__).with_name("manual_fact.json")
+
+
+def manual_fact(users):
+    """Сайт не пускає: графік, який адмін скопіював зі свого браузера (DisconSchedule.fact), або None.
+    Беремо, лише якщо в ньому є сьогоднішній день і він не старіший за графік, який користувачі вже мають із сайту."""
+    def at(text):
+        return datetime.strptime(text, "%d.%m.%Y %H:%M")
+    try:
+        fact = json.loads(MANUAL_FACT.read_text(encoding="utf-8"))
+        today = today_tomorrow()[0][0]
+        if today not in {day_key(ts) for ts in fact["data"]}:
+            return None
+        seen = [at(t) for t in (last_update([u]) for u in users) if t]
+        return fact if at(fact["update"]) >= max(seen, default=datetime.min) else None
+    except FileNotFoundError:
+        return None
+    except Exception as e:  # ручний файл ніколи не має ламати основну перевірку
+        log(f"Графік, доданий вручну: помилка {type(e).__name__}: {e}")
+        return None
 
 
 def last_update(users) -> str:
@@ -235,6 +258,10 @@ def main() -> int:
     fact = site.get("fact") or {}
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
+    manual = manual_fact(users) if refused else None
+    if manual:
+        log(f"Беремо графік, доданий вручну (ДТЕК: {manual['update']})")
+        fact = manual
     no_schedule = not fact.get("data")  # сторінка справна, але графіка ДТЕК ще не виклав
     gone = bool(site.get("gone"))
     if gone and not refused:
@@ -404,7 +431,7 @@ def main() -> int:
              json.dumps(told, ensure_ascii=False))
         log(f"Нові адреси чекають на сайт: написали про це {len(told)}")
     try:
-        if not no_schedule:
+        if not no_schedule and not refused:
             group_fix_after(db, fixes, fix_site, houses_by_street)
     except Exception as e:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
@@ -427,7 +454,7 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
-        site_back_watch(db, gone and not refused, not no_schedule, was_gone, emergency)
+        site_back_watch(db, gone and not refused, not no_schedule and not refused, was_gone, emergency)
     except Exception as e:
         log(f"Стан сайту: помилка {type(e).__name__}: {e}")
 
