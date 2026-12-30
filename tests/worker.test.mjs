@@ -1429,7 +1429,7 @@ describe("маячок у будинку: логіка", () => {
       const w = world(m, st);
       const sig = { on: w.sig.on, since: at(w.sig.since), at: at(w.at ?? m) };
       const sv = w.sv ? { on: w.sv.on, since: at(w.sv.since) } : null;
-      const r = beaconStep(st, { now: at(m), mode: w.mode || "home", sig, sv, schedOff: !!w.schedOff, ans: w.ans || null });
+      const r = beaconStep(st, { now: at(m), mode: w.mode || "home", sig, sv, schedOff: !!w.schedOff, ans: w.ans || null, emergency: !!w.emergency });
       st = r.st;
       if (r.act) acts.push({ m, ...r.act, since: (r.act.since - T) / M });
     }
@@ -1489,6 +1489,20 @@ describe("маячок у будинку: логіка", () => {
     assert.deepEqual(brief, ["12:ask-off@0"]);
     assert.equal(st.local, null);
   });
+  test("графіки не діють: на графік не зважаємо, питаємо через 3 хв, далі — що станеться першим", () => {
+    const run = (to, w) => play(START, 0, to, (m, st) => ({ schedOff: true, emergency: true, sv: ON, sig: off(0), ...w(m, st) })).brief;
+    assert.deepEqual(run(60, () => ({})), ["3:ask-off@0"]);
+    assert.deepEqual(run(60, (m, st) => ({ ans: m >= 4 ? { id: st.ask, yes: true } : null })), ["3:ask-off@0", "4:off@0"]);
+    assert.deepEqual(run(60, (m) => ({ sv: m >= 6 ? off(1) : ON })), ["3:ask-off@0", "6:off@0"]);
+    assert.deepEqual(run(60, (m) => ({ sig: m < 2 ? off(0) : { on: true, since: 2 } })), []);
+    assert.deepEqual(run(60, (m) => ({ sig: m < 8 ? off(0) : { on: true, since: 8 } })), ["3:ask-off@0"]);
+    const no = (m, st) => (m >= 5 && st.ask ? { id: st.ask, yes: false } : null);
+    assert.deepEqual(run(90, (m, st) => ({ ans: no(m, st), sv: m >= 64 ? off(60) : ON })), ["3:ask-off@0", "64:off@60"]);
+    // Світлобот недоступний: без відповіді — самі через 12 хв, з відповіддю — за нею
+    assert.deepEqual(run(60, () => ({ sv: null })), ["3:ask-off@0", "12:off@0"]);
+    assert.deepEqual(run(60, (m, st) => ({ sv: null, ans: m >= 5 ? { id: st.ask, yes: true } : null })), ["3:ask-off@0", "5:off@0"]);
+    assert.deepEqual(run(60, (m, st) => ({ sv: null, ans: no(m, st) })), ["3:ask-off@0"]);
+  });
   test("після відключення автоматика тримає квартиру — питаємо, «так» не викликає нового «зникло»", () => {
     const { brief } = play(START, 0, 300, (m, st) => ({
       sig: m < 250 ? off(0) : { on: true, since: 250 },
@@ -1543,6 +1557,7 @@ describe("маячок у будинку: логіка", () => {
     const src = { id: "svitlobot_Zrazkivska4", label: "вул. Зразківська, 4" };
     const t = "2026-12-22T12:05:00Z";
     assert.equal(beaconAskText("off", t, src), "⚡ <b>У вас немає світла з 14:05, а на Зразківській, 4 є</b>\nСвітла немає в усьому будинку?");
+    assert.equal(beaconAskText("off", t, src, true), "⚡ <b>У вас немає світла з 14:05</b>\nСвітла немає в усьому будинку?");
     assert.equal(beaconAskText("on", t, src), "⚡ <b>На Зразківській, 4 світло є з 14:05, а у вас ще немає</b>\nУ будинку вже є світло?");
   });
 });
@@ -1598,6 +1613,24 @@ describe("маячок у будинку: пробний режим", () => {
     assert.equal(String(sent[0].chat_id), String(ADMIN));
     await tick();
     assert.equal(sent.length, 1);
+  });
+
+  test("графіки не діють: запитання через 3 хв, у повідомленні немає рядка про графік", async () => {
+    setup(4);
+    put("emergency", { at: ago(60), extreme: true });
+    // за графіком — відключення весь час: в аварійному режимі це не має значення
+    const days = Object.fromEntries([-1, 0, 1].map((d) => [kyivNow(new Date(Date.now() + d * 86400000)).date, Array(24).fill("no")]));
+    db.prepare("UPDATE users SET last_days = ? WHERE chat_id = 7").run(JSON.stringify(days));
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /^⚡ <b>У вас немає світла з \d\d:\d\d<\/b>\nСвітла немає в усьому будинку\?$/);
+    const yes = sent[0].reply_markup.inline_keyboard[0][0].callback_data;
+    await call({ callback_query: { id: "1", data: yes, message: { message_id: 1, chat: { id: ADMIN } } } });
+    sent = [];
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /Світло зникло о/);
+    assert.doesNotMatch(sent[0].text, /рафік/);
   });
 
   test("/beacon: тестовий → «Я вдома» → «Я поїхав»; лише адмін", async () => {
