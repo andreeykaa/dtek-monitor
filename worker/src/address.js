@@ -1,8 +1,8 @@
 // Реєстрація адреси: пошук вулиці, номер будинку, запуск перевірки.
 
-import { ASK_STREET } from "./ui.js";
+import { ASK_STREET, addrText, kbFor } from "./ui.js";
 import { esc, send } from "./telegram.js";
-import { setUser, setMeta, getMeta } from "./db.js";
+import { getUser, setUser, setMeta, getMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
 import { allowAddressRun } from "./limits.js";
 
@@ -47,7 +47,33 @@ async function loadStreets(env) {
   return STREETS;
 }
 
-export async function askStreet(env, chatId, intro = "") {
+// Зміна адреси: поки людина не ввела нову повністю, вона лишається активною зі старою (31.12: випадковий дотик
+// до кнопки мовчки зупиняв графік). meta newaddr:<chat> = {street} — на якому вона кроці; street немає — ще вводить вулицю.
+export const getEdit = async (env, chatId, user) =>
+  user?.state === "active" ? JSON.parse((await getMeta(env, `newaddr:${chatId}`)) || "null") : null;
+const setEdit = (env, chatId, edit) => setMeta(env, `newaddr:${chatId}`, edit && JSON.stringify(edit));
+
+export async function endEdit(env, chatId) {
+  await setEdit(env, chatId, null);
+  await setHint(env, chatId, null);
+}
+
+export async function onEditCancel(env, chatId) {
+  const user = await getUser(env, chatId);
+  if (user?.state !== "active" || !user.street || !user.house) return send(env, chatId, "Щоб змінити адресу, натисніть /address");
+  await endEdit(env, chatId);
+  return send(env, chatId, `Гаразд, адреса та сама: <b>${esc(addrText(user))}</b>.`, { reply_markup: kbFor(user) });
+}
+
+export async function askStreet(env, chatId, intro = "", user = null) {
+  if (user?.state === "active" && user.street && user.house) {
+    await setEdit(env, chatId, {});
+    await setHint(env, chatId, null);
+    // меню не прибираємо: Telegram не дає зробити це разом із кнопкою під повідомленням
+    return send(env, chatId, `${ASK_STREET}\n\nПоки не введете нову адресу, діє стара: <b>${esc(addrText(user))}</b>.`, {
+      reply_markup: { inline_keyboard: [[{ text: "Скасувати", callback_data: "ad:no" }]] },
+    });
+  }
   await setUser(env, chatId, { state: "awaiting_street" });
   await setHint(env, chatId, null);
   await send(env, chatId, (intro ? intro + "\n\n" : "") + ASK_STREET, {
@@ -56,7 +82,8 @@ export async function askStreet(env, chatId, intro = "") {
 }
 
 export async function chooseStreet(env, chatId, street) {
-  await setUser(env, chatId, { state: "awaiting_house", street, house: null }); // стара адреса більше не діє
+  if (await getEdit(env, chatId, await getUser(env, chatId))) await setEdit(env, chatId, { street });
+  else await setUser(env, chatId, { state: "awaiting_house", street, house: null }); // стара адреса більше не діє
   await send(
     env,
     chatId,
@@ -146,6 +173,7 @@ export async function onHouseText(env, chatId, user, text) {
 export async function submitHouse(env, chatId, street, house) {
   // група й графік були для старої адреси
   await setUser(env, chatId, { state: "pending", street, house, grp: null, last_days: null, last_text: null });
+  await setEdit(env, chatId, null);
   await setMeta(env, `line:${chatId}`, null); // дві лінії в будинку — запитаємо знову: так людина змінює групу
   await setMeta(env, `wait_told:${chatId}`, null); // ввели адресу — якщо сайт не пускає, перевірка напише знову
   const fast = (await allowAddressRun(env, chatId)) && (await triggerCheck(env, "address"));

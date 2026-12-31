@@ -1786,6 +1786,56 @@ test("замість номера будинку — вулиця: перепи�
   assert.deepEqual(dispatched, []);
 });
 
+describe("зміна адреси: стара діє, поки не введено нову", () => {
+  const row = () => ({ ...db.prepare("SELECT state, street, house, grp FROM users WHERE chat_id = 7").get() });
+  const edit = () => db.prepare("SELECT value FROM meta WHERE key = 'newaddr:7'").get()?.value ?? null;
+  const OLD = { state: "active", street: "вул. Вигадана", house: "7", grp: "GPV5.1" };
+  beforeEach(() => {
+    db.prepare("INSERT INTO users (chat_id, state, street, house, grp, warn) VALUES (7, 'active', 'вул. Вигадана', '7', 'GPV5.1', 1)").run();
+    db.prepare("INSERT OR IGNORE INTO streets (id, name) VALUES (9002, 'вул. Нова')").run();
+  });
+
+  test("випадковий дотик і «Скасувати»", async () => {
+    await msg(7, "📍 Змінити адресу");
+    assert.match(last().text, /^📍 Введіть <b>лише назву вулиці<\/b>[\s\S]*Поки не введете нову адресу, діє стара: <b>вул\. Вигадана, 7<\/b>\.$/);
+    assert.deepEqual(last().reply_markup.inline_keyboard, [[{ text: "Скасувати", callback_data: "ad:no" }]]);
+    assert.deepEqual(row(), OLD);
+    await msg(7, "/status"); // решта бота працює, як завжди
+    assert.doesNotMatch(last().text, /Спершу вкажіть адресу/);
+    await tap(7, "ad:no");
+    assert.equal(last().text, "Гаразд, адреса та сама: <b>вул. Вигадана, 7</b>.");
+    assert.ok(last().reply_markup.keyboard);
+    assert.equal(edit(), null);
+    await msg(7, "Нова");
+    assert.match(last().text, /Що я вмію/);
+  });
+  test("вулиця, номер — лише тоді адреса змінюється", async () => {
+    await msg(7, "/address");
+    await tap(7, "st:9002");
+    assert.match(last().text, /Вулиця: <b>вул\. Нова<\/b>/);
+    assert.deepEqual(row(), OLD);
+    await msg(7, "Нова");
+    assert.match(last().text, /лише номер будинку/);
+    assert.deepEqual(row(), OLD);
+    await msg(7, "9");
+    assert.deepEqual(row(), { state: "pending", street: "вул. Нова", house: "9", grp: null });
+    assert.equal(edit(), null);
+    await tap(7, "ad:no"); // стара кнопка вже нічого не змінює
+    assert.equal(row().state, "pending");
+  });
+  test("/stop, /start і /delete завершують зміну адреси; без неї кнопка вулиці не діє", async () => {
+    await msg(7, "/address");
+    await msg(7, "/stop");
+    await msg(7, "/start");
+    assert.deepEqual([row(), edit()], [OLD, null]);
+    await tap(7, "st:9002");
+    assert.match(last().text, /натисніть \/address/);
+    await msg(7, "/address");
+    await tap(7, "del:yes");
+    assert.equal(edit(), null);
+  });
+});
+
 describe("повне ревью 31.12", () => {
   const row = () => ({ ...db.prepare("SELECT state, street, house, grp, last_days, last_text FROM users WHERE chat_id = 7").get() });
   const add = (state, grp) =>

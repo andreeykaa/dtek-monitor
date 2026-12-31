@@ -4,7 +4,7 @@ import { BTN_SCHEDULE, BTN_ADDRESS, BTN_WARN_ON, BTN_WARN_OFF, BTN_NOW, kbFor, W
 import { esc, tg, send, isAdmin } from "./telegram.js";
 import { getUser, setUser, setMeta, getMeta, deleteUser, hasUserMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
-import { askStreet, chooseStreet, takeHint, onStreetText, onHouseText, submitHouse } from "./address.js";
+import { askStreet, getEdit, endEdit, onEditCancel, chooseStreet, takeHint, onStreetText, onHouseText, submitHouse } from "./address.js";
 import { showNow, showStatus, pendingText, setWarn, sendFeedback, onAdminReply } from "./user.js";
 import { addSource, onSvitloCmd, onSourceCallback } from "./svitlo-admin.js";
 import { onBeaconAdd, onBeaconCmd, setBeaconMode } from "./beacon.js";
@@ -117,6 +117,7 @@ export async function onMessage(env, msg, origin) {
     if (user?.street && user?.house && (user.state === "active" || user.state === "stopped")) {
       // відписалися, не дочекавшись перевірки адреси, — перевіряємо її, інакше графік не надходив би ніколи
       if (user.state === "stopped" && !user.grp) return submitHouse(env, chatId, user.street, user.house);
+      await endEdit(env, chatId);
       await setUser(env, chatId, { state: "active" });
       return send(
         env,
@@ -127,12 +128,15 @@ export async function onMessage(env, msg, origin) {
     }
     return askStreet(env, chatId, WELCOME);
   }
-  if (cmd === "/address" || text === BTN_ADDRESS) return askStreet(env, chatId);
+  if (cmd === "/address" || text === BTN_ADDRESS) return askStreet(env, chatId, "", user);
   if (cmd === "/status" || text === BTN_SCHEDULE) return showStatus(env, chatId, user);
   if (cmd === "/light" || text === BTN_NOW) return showNow(env, chatId, user);
   if (text === BTN_WARN_ON || text === BTN_WARN_OFF) return setWarn(env, chatId, user, text === BTN_WARN_ON);
   if (cmd === "/stop") {
-    if (user) await setUser(env, chatId, { state: "stopped" });
+    if (user) {
+      await endEdit(env, chatId);
+      await setUser(env, chatId, { state: "stopped" });
+    }
     return send(
       env,
       chatId,
@@ -196,8 +200,11 @@ export async function onMessage(env, msg, origin) {
       return send(env, chatId, await pendingText(env, chatId, user));
     case "stopped":
       return send(env, chatId, "Ви відписані від сповіщень. /start — підписатися знову.");
-    default:
+    default: {
+      const edit = await getEdit(env, chatId, user); // змінює адресу
+      if (edit) return edit.street ? onHouseText(env, chatId, edit, text) : onStreetText(env, chatId, text);
       return send(env, chatId, HELP, { reply_markup: kbFor(user) });
+    }
   }
 }
 
@@ -275,6 +282,11 @@ export async function onCallback(env, cb) {
     return sendReminders(env, chatId);
   }
 
+  if (data === "ad:no") {
+    await clearButtons();
+    return onEditCancel(env, chatId);
+  }
+
   if (data.startsWith("ln:")) {
     await clearButtons();
     return onLine(env, chatId, data);
@@ -300,7 +312,8 @@ export async function onCallback(env, cb) {
   if (!data.startsWith("st:")) return;
 
   const user = await getUser(env, chatId);
-  if (!user || user.state !== "awaiting_street") {
+  const edit = await getEdit(env, chatId, user);
+  if (user?.state !== "awaiting_street" && !(edit && !edit.street)) {
     return send(env, chatId, "Щоб змінити адресу, натисніть /address");
   }
   const row = await env.DB.prepare("SELECT name FROM streets WHERE id = ?")
