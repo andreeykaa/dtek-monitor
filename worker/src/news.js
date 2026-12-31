@@ -36,12 +36,16 @@ export function parsePosts(html) {
 async function readPosts(channel) {
   try {
     const r = await fetch(`https://t.me/s/${channel}`, { headers: { "User-Agent": "dtek-monitor-bot" } });
-    return r.ok ? parsePosts(await r.text()) : [];
+    return r.ok ? parsePosts(await r.text()).map((p) => ({ ...p, channel })) : [];
   } catch (e) {
     console.error(`news ${channel}:`, String(e));
     return [];
   }
 }
+
+// Укренерго завжди пише «аварійні» — це ті самі екстрені
+const calledExtreme = (p) => p.channel === NATIONAL || isExtreme(p.text);
+const classify = (p) => (p.channel === NATIONAL ? classifyNational : classifyNews)(p.text);
 
 const HEAD = {
   all: "🚨 <b>Схоже, графіки не діють по всьому Києву</b>",
@@ -57,7 +61,7 @@ export function newsMessage(kind, item, emergency) {
   const text = item.text.length > QUOTE_MAX ? item.text.slice(0, QUOTE_MAX) + "…" : item.text;
   const from = item.url ? `<a href="${item.url}">${esc(item.from)}</a>, ${kyivTime(item.at)}` : esc(item.from);
   const lines = [`${HEAD[kind]}\n${from}:\n\n<blockquote>${esc(text)}</blockquote>`];
-  const extreme = isExtreme(item.text);
+  const extreme = calledExtreme(item);
   let rows = null;
   if (kind === "all" && emergency) lines.push("Аварійний режим уже ввімкнено, робити нічого не потрібно.");
   else if (kind === "all") {
@@ -78,7 +82,7 @@ const RANK = ["all", "part", "end", "unsure"];
 
 // -> чи можна вважати новину обробленою (false — не доставлено, спробуємо ще раз)
 async function propose(env, st, kind, item, now) {
-  if (kind === "all" && isExtreme(item.text)) await markExtreme(env);
+  if (kind === "all" && calledExtreme(item)) await markExtreme(env);
   const key = kind === "all" || kind === "end" ? "" : item.text.toLowerCase().replace(/[^а-яіїєґ]/g, "").slice(0, 60);
   if (st.last && st.last.kind === kind && st.last.key === key && now - Date.parse(st.last.at) < SAME_NEWS_MS) return true;
   const m = newsMessage(kind, item, await getEmergency(env));
@@ -89,18 +93,17 @@ async function propose(env, st, kind, item, now) {
   return true;
 }
 
-// Чи екстрені зараз за каналами: останній допис за добу про весь Київ (для тексту /emergency_on).
-// Без Укренерго: воно завжди пише «аварійні» і перебило б «екстрені» від ДТЕК
+// Чи писати «екстрені» в /emergency_on: так, хіба що останній допис за добу про весь Київ їх так не назвав
 export async function extremeNow(now = Date.now()) {
-  const lists = await Promise.all(Object.keys(NEWS_CHANNELS).filter((c) => c !== NATIONAL).map(readPosts));
+  const lists = await Promise.all(Object.keys(NEWS_CHANNELS).map(readPosts));
   const last = lists
     .flat()
     .filter((p) => now - Date.parse(p.at) < 24 * 3600_000)
-    .map((p) => ({ ...p, kind: classifyNews(p.text) }))
+    .map((p) => ({ ...p, kind: classify(p) }))
     .filter((p) => p.kind === "all" || p.kind === "end")
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .at(-1);
-  return last?.kind === "all" && isExtreme(last.text);
+  return last?.kind !== "all" || calledExtreme(last);
 }
 
 async function onChannel(env, st, channel, now) {
@@ -119,14 +122,14 @@ async function onChannel(env, st, channel, now) {
   const next = { id: top, ok: true, at: new Date(now).toISOString() };
   if (prev.id) {
     // кілька нових дописів одразу — важить останній про графіки
-    const classify = channel === NATIONAL ? classifyNational : classifyNews;
     const fresh = posts
       .filter((p) => p.id > prev.id && now - Date.parse(p.at) < MAX_AGE_MS)
-      .map((p) => ({ ...p, kind: classify(p.text) }))
+      .map((p) => ({ ...p, kind: classify(p) }))
       .filter((p) => RANK.includes(p.kind));
     const p = fresh.at(-1);
     // Укренерго нагадує про ті самі відключення кілька разів на день — коли режим уже ввімкнено, мовчимо
     const known = p?.kind === "all" && channel === NATIONAL && (await getEmergency(env));
+    if (known) await markExtreme(env);
     if (p && !known && !(await propose(env, st, p.kind, { ...p, from: NEWS_CHANNELS[channel], url: `https://t.me/${channel}/${p.id}` }, now))) {
       next.id = prev.id;
     }

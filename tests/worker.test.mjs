@@ -417,13 +417,13 @@ describe("аварійний режим: /emergency_on, /emergency_off", () => {
   });
   test("увімкнути й надіслати всім: перегляд, стан, розсилка", async () => {
     await msg(ADMIN, "/emergency_on");
-    assert.match(plain(last()), /🚨 Графіки відключень тимчасово не діють/);
-    assert.deepEqual(buttons(), ["em:on:all", "em:on:quiet", "em:no"]);
+    assert.match(plain(last()), /🚨 У Києві діють екстрені відключення/);
+    assert.deepEqual(buttons(), ["em:on:all:e", "em:on:quiet:e", "em:no"]);
     assert.equal(meta("emergency"), null); // до натискання нічого не вмикається
-    await tap(ADMIN, "em:on:all");
+    await tap(ADMIN, "em:on:all:e");
     assert.ok(meta("emergency").at);
-    assert.match(meta("broadcast").html, /без графіка\. Попередження за 30 хв поки не надсилаю\. Напишу/);
-    assert.match(meta("broadcast").html_no_warn, /без графіка\. Напишу, коли графіки знову діятимуть\.$/);
+    assert.match(meta("broadcast").html, /не діють: світло можуть вимкнути або ввімкнути будь-коли\. Попередження за 30 хв поки не надсилаю\. Напишу/);
+    assert.match(meta("broadcast").html_no_warn, /будь-коли\. Напишу, щойно графіки повернуться\.$/);
     assert.equal(meta("broadcast").status, false);
     assert.deepEqual(dispatched, ["emergency"]);
   });
@@ -451,7 +451,7 @@ describe("аварійний режим: /emergency_on, /emergency_off", () => {
     setM("emergency", { at: "2026-12-22T21:00:00.000Z" });
     await msg(ADMIN, "/emergency_on");
     assert.match(last().text, /уже ввімкнено \(з 23:00\)/);
-    assert.deepEqual(buttons(), ["em:on:all", "em:no"]);
+    assert.deepEqual(buttons(), ["em:on:all:e", "em:no"]);
     await tap(ADMIN, "em:on:all");
     assert.equal(meta("emergency").at, "2026-12-22T21:00:00.000Z");
   });
@@ -565,20 +565,21 @@ describe("новини про графіки: запитання адміну", 
     assert.equal(meta("broadcast"), null);
     await tap(ADMIN, "em:on:all:e");
     assert.ok(meta("emergency"));
-    assert.match(meta("broadcast").html, /🚨 <b>Екстрені відключення по Києву<\/b>/);
+    assert.match(meta("broadcast").html, /🚨 <b>У Києві діють екстрені відключення<\/b>/);
   });
-  test("Укренерго: питає, а коли режим уже ввімкнено — мовчить; назву «екстрені» не перебиває", async () => {
+  test("Укренерго: питає, а коли режим уже ввімкнено — мовчить; «аварійні» — ті самі екстрені", async () => {
     const OUT = "У столиці та чотирьох областях діють аварійні відключення електроенергії.";
     add("Ukrenergo", 91, OUT);
     await tick();
     assert.equal(sent.length, 1);
-    assert.match(sent[0].text, /по всьому Києву[\s\S]*Укренерго/);
-    assert.deepEqual(buttons(sent[0]), ["em:on:all", "em:on:quiet", "em:no"]);
-    setM("emergency", { at: "2026-12-02T07:00:00Z", extreme: true });
+    assert.match(sent[0].text, /по всьому Києву[\s\S]*Укренерго[\s\S]*У Києві діють екстрені відключення/);
+    assert.deepEqual(buttons(sent[0]), ["em:on:all:e", "em:on:quiet:e", "em:no"]);
+    setM("emergency", { at: "2026-12-02T07:00:00Z", extreme: false });
     now += 3 * 3600_000;
     add("Ukrenergo", 92, OUT);
     await tick();
     assert.equal(sent.length, 1);
+    assert.equal(meta("emergency").extreme, true);
     add("Ukrenergo", 93, "У Києві скасовано аварійні відключення.");
     await tick();
     assert.deepEqual(buttons(sent[1]), ["em:off:all", "em:off:quiet", "em:no"]);
@@ -626,18 +627,20 @@ describe("новини про графіки: запитання адміну", 
     await tick();
     assert.equal(meta("emergency"), null); // новина сама режим не вмикає
   });
-  test("/emergency_on бере назву з останньої новини: екстрені, скасовані, немає новин", async () => {
+  test("/emergency_on пише «екстрені», хіба що остання новина їх так не назвала", async () => {
     now = Date.now();
     const title = async () => {
       await msg(ADMIN, "/emergency_on");
-      return [plain(last()).includes("🚨 Екстрені відключення по Києву"), buttons(last())[0]];
+      return [plain(last()).includes("🚨 У Києві діють екстрені відключення"), buttons(last())[0]];
     };
     pages = { dtek_ua: post("dtek_ua", 11, ALL, now - 7200_000), VA_Kyiv: post("VA_Kyiv", 51, PART, now - 60_000) };
     assert.deepEqual(await title(), [true, "em:on:all:e"]);
     pages.VA_Kyiv += post("VA_Kyiv", 52, END, now - 30_000);
+    assert.deepEqual(await title(), [true, "em:on:all:e"]);
+    pages.VA_Kyiv += post("VA_Kyiv", 53, "‼️Київ: масштабна аварія<br/>Графіки відключень у столиці не діють.", now - 20_000);
     assert.deepEqual(await title(), [false, "em:on:all"]);
     pages = { dtek_ua: "", VA_Kyiv: "" };
-    assert.deepEqual(await title(), [false, "em:on:all"]);
+    assert.deepEqual(await title(), [true, "em:on:all:e"]);
   });
   test("режим уже ввімкнено — підтвердження без кнопок", async () => {
     setM("emergency", { at: "2026-12-02T07:00:00Z" });

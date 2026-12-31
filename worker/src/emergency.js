@@ -8,12 +8,12 @@ import { triggerCheck } from "./github.js";
 import { kyivTime } from "./schedule.js";
 import { extremeNow } from "./news.js";
 
-// extreme — ДТЕК чи КМВА назвали відключення екстреними; warn — чи ввімкнені в людини попередження за 30 хв
+// extreme — екстрені («аварійні» в Укренерго — те саме), і так за замовчуванням; false — канали пишуть, що графіки не діють, але екстреними не називають; warn — чи ввімкнені в людини попередження за 30 хв
 export const emergencyOnText = (extreme = false, warn = true) =>
-  `🚨 <b>${extreme ? "Екстрені відключення по Києву" : "Графіки відключень тимчасово не діють"}</b>\n\n` +
-  "Через атаку на енергетику світло можуть вимикати й вмикати без графіка. " +
+  `🚨 <b>${extreme ? "У Києві діють екстрені відключення" : "Графіки відключень тимчасово не діють"}</b>\n\n` +
+  `${extreme ? "Графіки зараз не діють: світло" : "Світло"} можуть вимкнути або ввімкнути будь-коли. ` +
   (warn ? "Попередження за 30 хв поки не надсилаю. " : "") +
-  "Напишу, коли графіки знову діятимуть.";
+  "Напишу, щойно графіки повернуться.";
 // Те, що бачить адмін перед розсилкою
 export const emergencyOnPreview = (extreme) =>
   `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${emergencyOnText(extreme)}\n\n` +
@@ -47,7 +47,7 @@ export async function markExtreme(env) {
 export async function onEmergencyCmd(env, chatId, on) {
   const cur = await getEmergency(env);
   if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено.");
-  const extreme = on && (await extremeNow()); // ДТЕК чи КМВА вже оголосили екстрені — так і напишемо
+  const extreme = on && (await extremeNow()); // як назвали відключення канали
   const preview = on
     ? emergencyOnPreview(extreme)
     : `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${EMERGENCY_OFF_TEXT}` +
