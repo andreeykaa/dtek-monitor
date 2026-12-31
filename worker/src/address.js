@@ -151,6 +151,6 @@ export async function submitHouse(env, chatId, street, house) {
   await send(
     env,
     chatId,
-    `📍 <b>${esc(street)}, ${esc(house)}</b>\n\n⏳ Перевіряю адресу на сайті ДТЕК — це займе ${fast ? "1–2 хвилини" : "до 10 хвилин"}. Я напишу, щойно буде результат.`
+    `📍 <b>${esc(street)}, ${esc(house)}</b>\n\n⏳ Перевіряю адресу — це займе ${fast ? "1–2 хвилини" : "до 10 хвилин"}. Я напишу, щойно буде результат.`
   );
 }
