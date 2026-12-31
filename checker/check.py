@@ -10,6 +10,7 @@
 Змінні середовища: CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, TELEGRAM_BOT_TOKEN.
 """
 
+import hashlib
 import html
 import json
 import re
@@ -112,7 +113,31 @@ def known_schedules(users) -> dict:
     return {g: json.loads(Counter(v).most_common(1)[0][0]) for g, v in seen.items()}
 
 
-def house_without_block(u, resp, users, fixes):
+ASK_AGAIN = timedelta(hours=3)  # будинку в Yasno немає або в ньому дві лінії — вдруге питаємо не раніше
+
+
+def yasno_seen(db, now) -> dict:
+    """meta yasno_seen = {відбиток адреси: [коли питали, групи]} — щоб не питати Yasno про ту саму адресу щоперевірки."""
+    try:
+        rows = db.q("SELECT value FROM meta WHERE key = 'yasno_seen'")
+        old = json.loads(rows[0]["value"]) if rows else {}
+        return {k: v for k, v in old.items() if timedelta(0) <= now - datetime.fromisoformat(v[0]) < ASK_AGAIN}
+    except Exception:
+        return {}
+
+
+def yasno_groups(u, seen, now):
+    """-> (будинок, [групи]); груп немає — не знайдено; None — Yasno не відповідає."""
+    key = hashlib.sha256(f"{u['street']}|{u['house']}".encode()).hexdigest()[:16]
+    if key in seen:
+        return u["house"], seen[key][1]
+    found = yasno_house(u["street"], u["house"])
+    if found and len(found[1]) != 1:
+        seen[key] = [now.isoformat(timespec="seconds"), found[1]]
+    return found
+
+
+def house_without_block(u, resp, users, fixes, seen, now):
     """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група, закріплена адміном (/group_fix),
     з Yasno або від сусідів із того самого будинку. У будинку дві лінії — самі не вгадуємо, адреса чекає.
     None — дізнатися нема звідки, адреса чекає далі."""
@@ -126,9 +151,9 @@ def house_without_block(u, resp, users, fixes):
     if not re.search(r"\d", u["house"]):  # замість номера — не номер: чекати нема чого, просимо ввести ще раз
         some = yasno_houses(u["street"])
         return {"data": {h: {} for h in some}} if some else None
-    found = yasno_house(u["street"], u["house"])
-    if found:
-        return {"data": {found[0]: {"sub_type_reason": found[1]}}} if len(found[1]) == 1 else None
+    house, groups = yasno_groups(u, seen, now) or (None, [])
+    if groups:
+        return {"data": {house: {"sub_type_reason": groups}}} if len(groups) == 1 else None
     near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
             if x["state"] == "active" and x["street"] == u["street"] and x["grp"]}
     return {"data": near} if near and find_house(near, u["house"]) else None
@@ -177,10 +202,12 @@ def update_time(text) -> datetime:
 
 
 def backup_schedules(db, users, now):
-    """Сайт не пускає: графік із Yasno, з каналу або від адміна — що новіше для кожного дня.
+    """Сайт не пускає або графіка на ньому немає: графік із Yasno чи від адміна — що новіше для кожного дня.
+    Канал — лише коли Yasno не відповідає: там відомий час допису, а не графіка, і запізнілий старий здавався б новішим.
     Старіший за графік, який люди вже мають, його не замінює — лише доповнює дні й групи,
     яких у людей немає. -> ({група: {дата: години}}, час під графіком) або (None, None)."""
-    manual, other = newest(manual_days(), pasted_days(db)), {"з Yasno": read_yasno(), "із каналу": read_channel(db, now)}
+    manual, days = newest(manual_days(), pasted_days(db)), read_yasno()
+    other = {"з Yasno": days} if days is not None else {"із каналу": read_channel(db, now)}
     best = newest(*other.values(), manual)
     if not best:
         return None, None
@@ -316,7 +343,8 @@ def main() -> int:
     fact = site.get("fact") or {}
     if not fact:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
-    backup, backup_update = backup_schedules(db, users, now) if refused else (None, None)
+    backup, backup_update = (None, None) if fact.get("data") else backup_schedules(db, users, now)
+    on_site = bool(fact.get("data"))  # графік саме із сайту, а не із запасного джерела
     no_schedule = not fact.get("data") and not backup  # сторінка справна, але графіка ДТЕК ще не виклав
     gone = bool(site.get("gone"))
     if gone and not refused:
@@ -351,6 +379,8 @@ def main() -> int:
     outbox, updates = {}, {}
     pin_jobs = {}
     waiting = []  # нові адреси, які не перевірити, бо сайт не пускає
+    seen = yasno_seen(db, now) if gone and pending else {}
+    seen_before = dict(seen)
     fix_site = {}  # адреса з ручною групою -> група, яку зараз вказує сайт
 
     def upd(u, **new):
@@ -378,7 +408,7 @@ def main() -> int:
 
         if u["state"] == "pending":
             if gone:
-                resp = house_without_block(u, resp, users, fixes)
+                resp = house_without_block(u, resp, users, fixes, seen, now)
             if resp is None:  # помилка запиту — спробуємо наступного разу
                 if refused:
                     waiting.append(u)
@@ -396,7 +426,7 @@ def main() -> int:
         # ---------- активний: пошук змін
         grp = u["grp"]
         site_grp = None
-        if no_schedule:
+        if not on_site:
             resp = None  # групу уточнимо, коли буде графік: показати зміну зараз нема на чому
         if resp is not None:  # вулицю щойно перепитали — уточнюємо групу
             houses = resp.get("data") or {}
@@ -488,7 +518,7 @@ def main() -> int:
              json.dumps(told, ensure_ascii=False))
         log(f"Нові адреси чекають на сайт: написали про це {len(told)}")
     try:
-        if not no_schedule and not refused:
+        if on_site:
             group_fix_after(db, fixes, fix_site, houses_by_street)
     except Exception as e:
         log(f"Ручна група: помилка {type(e).__name__}: {e}")
@@ -511,7 +541,7 @@ def main() -> int:
         log(f"Звіт воркера: помилка {type(e).__name__}: {e}")
 
     try:
-        site_back_watch(db, gone and not refused, not no_schedule and not refused, was_gone, emergency)
+        site_back_watch(db, gone and not refused, on_site, was_gone, emergency)
     except Exception as e:
         log(f"Стан сайту: помилка {type(e).__name__}: {e}")
 
@@ -521,7 +551,9 @@ def main() -> int:
     except Exception as e:  # банер ніколи не має ламати основну перевірку
         log(f"Банер: помилка {type(e).__name__}: {e}")
 
-    if query and not no_schedule:
+    if seen != seen_before:
+        db.q("INSERT INTO meta (key, value) VALUES ('yasno_seen', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", json.dumps(seen))
+    if query and on_site:
         db.q("INSERT INTO meta (key, value) SELECT 'street:' || j.value, ? FROM json_each(?) AS j WHERE true "
              "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
              now.isoformat(timespec="seconds"), json.dumps(sorted(houses_by_street), ensure_ascii=False))

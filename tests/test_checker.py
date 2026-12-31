@@ -1045,7 +1045,7 @@ class NoScheduleTest(unittest.TestCase):
         self.assertEqual(get("9-а"), ("9А", ["GPV5.1"]))
         self.assertEqual(get("17/а"), ("17/а", ["GPV6.1"]))   # написання ДТЕК
         self.assertEqual(get("7"), ("7", ["GPV1.1", "GPV33.1"]))
-        self.assertEqual((get("99"), get("30", "вул. Інша")), (None, None))
+        self.assertEqual((get("99"), get("30", "вул. Інша")), (("99", []), ("30", [])))
         logs = []
         patch("log", logs.append)
         patch("fetch_yasno_addr", lambda path, **q: 1 / 0)
@@ -1071,6 +1071,21 @@ class NoScheduleTest(unittest.TestCase):
             self.assertIn("перевірка адреси затримується", self.texts(cid)[0])
         self.assertEqual(self.row(5)["state"], "awaiting_house")
         self.assertIn("Є, наприклад: 9А, 17А, 7, 30", self.texts(5)[0])
+        # ті, що чекають, — вдруге питаємо Yasno лише за 3 год
+        calls = []
+        patch("fetch_yasno_addr", lambda path, **q: calls.append(path) or api(path, **q))
+        self.run_gone(DAY + timedelta(hours=9, minutes=20), check.BLOCK_GONE)
+        self.assertEqual(calls, [])
+        homes["99"] = 8
+        self.run_gone(DAY + timedelta(hours=12, minutes=20), check.BLOCK_GONE)
+        self.assertEqual((self.row(4)["state"], self.row(4)["grp"], self.row(3)["state"]), ("active", "GPV8.1", "pending"))
+        # Yasno не відповіло — це не «не знайдено»: наступна перевірка питає знову
+        self.add(6, state="pending", house="30")
+        patch("fetch_yasno_addr", lambda path, **q: 1 / 0)
+        self.run_gone(DAY + timedelta(hours=12, minutes=30), check.BLOCK_GONE)
+        patch("fetch_yasno_addr", api)
+        self.run_gone(DAY + timedelta(hours=12, minutes=40), check.BLOCK_GONE)
+        self.assertEqual(self.row(6)["grp"], "GPV2.1")
 
     def test_yasno_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):
@@ -1102,9 +1117,39 @@ class NoScheduleTest(unittest.TestCase):
         self.assertIn("Оновлено: 17.11.2026 12:00", self.texts(1)[0])
         run(12, 20)
         self.assertEqual(self.texts(1), [])                  # лише раз
+        # канал із пізнішим часом допису не перебиває Yasno: поки воно відповідає, канал не читаємо
+        asked = []
+        patch("fetch", lambda url: asked.append(url) or "")
+        run(12, 30)
+        self.assertEqual(asked, [])
+        give("2026-11-17T11:00:00+00:00", ("EmergencyShutdowns", []))
+        run(13, 10)
+        self.assertEqual((asked, self.texts(1)), ([], []))   # відповіло «екстрені» — теж без каналу, графік лишається
+        patch("fetch_yasno", broken)
+        run(13, 20)
+        self.assertTrue(asked)
         give("2026-11-17T18:00:00+00:00", off, off)
         run(20, 10)
         self.assertIn("З'явився графік на завтра", self.texts(1)[0])
+
+    def test_yasno_when_site_is_empty(self):
+        """Сайт відкрився, але графіка на ньому немає — беремо з Yasno; повідомлення «блок повернувся» це не викликає."""
+        old, admin = check.MANUAL_FACT, config.ADMIN_ID
+        self.addCleanup(lambda: setattr(check, "MANUAL_FACT", old))
+        self.addCleanup(patch, "ADMIN_ID", admin)
+        check.MANUAL_FACT = Path("/nonexistent.json")
+        patch("ADMIN_ID", "42")
+        self.add(1)
+        self.run_at(10, 5)
+        self.emergency(True)
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('site_gone', '1')")
+        patch("fetch_site", lambda streets, pending=(), known_empty=False: {
+            "fact": {"data": {}, "update": ""}, "gone": False, "allStreets": [], "houses": {}, "banner": None})
+        patch("fetch_yasno", lambda: self.yasno_data("2026-11-17T10:00:02+00:00", ("ScheduleApplies", [(0, 1440)])))
+        self.run_at(12, 10)
+        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+        self.assertEqual(self.texts("42"), [])
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 1)
 
     def test_pasted_fact_while_refused(self):
         """Графік, який адмін підтвердив у боті (meta manual_fact)."""

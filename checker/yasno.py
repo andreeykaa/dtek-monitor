@@ -57,8 +57,8 @@ def parse_yasno(data) -> dict:
     return {d: (at, groups) for d, groups in days.items() if len(groups) == len(data)}
 
 
-def read_yasno() -> dict:
-    """Yasno недоступне або відповідь незрозуміла — {} (лишаються канал і графік від адміна)."""
+def read_yasno():
+    """{дата: (час, {група: години})}; відповіло, але графіка немає (чекають, екстрені) — {}; не відповідає — None."""
     try:
         data = fetch_yasno()
         out = parse_yasno(data)
@@ -67,7 +67,7 @@ def read_yasno() -> dict:
         return out
     except Exception as e:
         log(f"Yasno: не прочитано ({type(e).__name__}{f': {e}' if type(e) is ValueError else ''})")
-        return {}
+        return None
 
 
 # ---------- група будинку за адресою
@@ -86,12 +86,12 @@ def same_street(s) -> str:
 
 
 def yasno_house(street, house):
-    """-> (номер будинку, [групи]) або None — не знайдено чи Yasno недоступне. Будинок із двома лініями в Yasno —
+    """-> (номер будинку, [групи]); не знайдено — груп немає; Yasno не відповідає — None. Будинок із двома лініями в Yasno —
     «7 ввод 1» і «7 ввод 2»: тоді груп дві. У журнал — нічого про адресу: він публічний."""
     try:
         streets = [s for s in fetch_yasno_addr("streets", query=street) if same_street(s["value"]) == same_street(street)]
         if len(streets) != 1:
-            return None
+            return house, []
         sid, want = streets[0]["id"], norm_house(house)
         loose = lambda h: re.sub(r"/(?=[^\d/])", "", norm_house(h))  # «17/А» у ДТЕК — це «17А» у Yasno
         for query in dict.fromkeys((want.upper(), re.match(r"\d*", want)[0])):  # Yasno віддає не більше 20 збігів
@@ -100,7 +100,7 @@ def yasno_house(street, house):
             if hits:
                 break
         else:
-            return None
+            return house, []
         groups = []
         for _, hid in hits[:4]:
             g = fetch_yasno_addr("group", streetId=sid, houseId=hid)
