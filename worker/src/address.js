@@ -145,6 +145,7 @@ export async function onHouseText(env, chatId, user, text) {
 
 export async function submitHouse(env, chatId, street, house) {
   await setUser(env, chatId, { state: "pending", street, house });
+  await setMeta(env, `line:${chatId}`, null); // дві лінії в будинку — запитаємо знову: так людина змінює групу
   await setMeta(env, `wait_told:${chatId}`, null); // ввели адресу — якщо сайт не пускає, перевірка напише знову
   const fast = (await allowAddressRun(env, chatId)) && (await triggerCheck(env, "address"));
   await send(

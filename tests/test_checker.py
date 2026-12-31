@@ -19,9 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
-import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn, yasno  # noqa: E401,E402
+import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, line, pin, schedule, svitlo, telegram, warn, yasno  # noqa: E401,E402
 
-MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn, yasno)
+MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, line, pin, schedule, svitlo, telegram, warn, yasno)
 
 
 def patch(name, value):
@@ -1030,7 +1030,7 @@ class NoScheduleTest(unittest.TestCase):
                 yasno.slots_to_hours(bad)
 
     def test_yasno_address(self):
-        """Нова адреса, поки сайт не пускає: одна лінія — підтверджуємо, дві — чекаємо, сусідам не віримо."""
+        """Нова адреса, поки сайт не пускає: одна лінія — підтверджуємо, дві — питаємо, сусідам не віримо."""
         homes = {"9А": 5, "17А": 6, "7 ввод 1": 1, "7 ввод 2": 33, "30": 2}
 
         def api(path, **q):
@@ -1066,9 +1066,9 @@ class NoScheduleTest(unittest.TestCase):
         self.run_gone(DAY + timedelta(hours=9, minutes=10), check.BLOCK_GONE)
         self.assertEqual((self.row(2)["state"], self.row(2)["house"], self.row(2)["grp"]), ("active", "9А", "GPV5.1"))
         self.assertIn("Адресу підтверджено", self.texts(2)[0])
-        for cid in (3, 4):
-            self.assertEqual(self.row(cid)["state"], "pending")
-            self.assertIn("перевірка адреси затримується", self.texts(cid)[0])
+        self.assertEqual((self.row(3)["state"], self.row(4)["state"]), ("pending", "pending"))
+        self.assertIn("У цьому будинку дві лінії", self.texts(3)[0])
+        self.assertIn("перевірка адреси затримується", self.texts(4)[0])
         self.assertEqual(self.row(5)["state"], "awaiting_house")
         self.assertIn("Є, наприклад: 9А, 17А, 7, 30", self.texts(5)[0])
         # ті, що чекають, — вдруге питаємо Yasno лише за 3 год
@@ -1086,6 +1086,42 @@ class NoScheduleTest(unittest.TestCase):
         patch("fetch_yasno_addr", api)
         self.run_gone(DAY + timedelta(hours=12, minutes=40), check.BLOCK_GONE)
         self.assertEqual(self.row(6)["grp"], "GPV2.1")
+
+    def test_two_lines_choice(self):
+        """Дві лінії: питаємо один раз, вибір людини важливіший за сайт і /group_fix."""
+        FrozenDT.NOW = DAY + timedelta(hours=9)
+        light = ["yes"] * 24
+        dark = ["no"] * 2 + ["yes"] * 22
+        text, kb = line.ask_line("вул. Вигадана", "7", ["GPV1.1", "GPV33.1"],
+                                 {"GPV1.1": {DAY.date().isoformat(): dark}, "GPV33.1": {DAY.date().isoformat(): light}}.get, None)
+        self.assertEqual(plain(text), "🏠 вул. Вигадана, 7\nУ цьому будинку дві лінії, і світло на них вимикають у різний час. "
+                                      "Коли сьогодні не було світла у вас?\n\nГрупа 1: 00:00–02:00\nГрупа 33: відключень немає")
+        self.assertEqual([[b["callback_data"] for b in r] for r in kb["inline_keyboard"]], [["ln:GPV1.1", "ln:GPV33.1"], ["ln:?"]])
+        for days_of, emergency in (({}.get, None), (lambda g: {DAY.date().isoformat(): dark}, None),
+                                   ({"GPV1.1": {DAY.date().isoformat(): dark}, "GPV33.1": {DAY.date().isoformat(): light}}.get, {"at": "x"})):
+            self.assertTrue(line.ask_line("в", "7", ["GPV1.1", "GPV33.1"], days_of, emergency)[0]
+                            .endswith("Якщо знаєте свою групу, виберіть її."))
+
+        meta = lambda c: json.loads((self.con.execute("SELECT value FROM meta WHERE key = ?", (f"line:{c}",)).fetchone() or ["null"])[0])
+        def choose(c, g):
+            self.con.execute("UPDATE meta SET value = ? WHERE key = ?", (json.dumps({**meta(c), "grp": g}), f"line:{c}"))
+        self.houses["7"] = {"sub_type_reason": ["GPV33.1", "GPV1.1"]}
+        self.add(2, state="pending", house="7")
+        self.add(3, state="pending", house="7")
+        self.run_at(9, 0)
+        self.assertEqual([len(self.texts(2)), self.row(2)["state"]], [1, "pending"])
+        self.run_at(9, 10)
+        self.assertEqual(self.texts(2), [])                  # запитали лише раз
+        choose(2, "GPV1.1")
+        self.run_at(9, 20)
+        self.assertEqual((self.row(2)["state"], self.row(2)["grp"], self.row(3)["state"]), ("active", "GPV1.1", "pending"))
+        self.assertIn("Адресу підтверджено", self.texts(2)[0])
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('group_fix', ?)",
+                         (json.dumps({"просп. Зразківський|7": "GPV33.1"}, ensure_ascii=False),))
+        self.con.execute("DELETE FROM meta WHERE key LIKE 'street:%'")
+        self.run_at(9, 30)
+        self.assertEqual((self.row(2)["grp"], self.texts(2)), ("GPV1.1", []))
+        self.assertEqual((self.row(3)["state"], self.row(3)["grp"]), ("active", "GPV33.1"))   # не вибрала — групу дав адмін
 
     def test_yasno_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):

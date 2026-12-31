@@ -1785,6 +1785,50 @@ test("замість номера будинку — вулиця: перепи�
   assert.deepEqual(dispatched, []);
 });
 
+describe("будинок із двома лініями", () => {
+  const line = (extra = {}) => {
+    const v = { addr: "вул. Хрещатик|7", house: "7", groups: ["GPV1.1", "GPV33.1"], ...extra };
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('line:7', ?)").run(JSON.stringify(v));
+  };
+  const saved = () => JSON.parse(db.prepare("SELECT value FROM meta WHERE key = 'line:7'").get()?.value ?? "null");
+  const pending = () =>
+    db.prepare("INSERT INTO users (chat_id, state, street, house) VALUES (7, 'pending', 'вул. Хрещатик', '7')").run();
+
+  test("вибір групи, повторне натискання, текст замість кнопки", async () => {
+    pending();
+    line();
+    await msg(7, "друга");
+    assert.equal(last().text, "Виберіть, будь ласка, групу кнопкою вище.");
+    await tap(7, "ln:GPV5.1"); // чужа група
+    assert.equal(saved().grp, undefined);
+    await tap(7, "ln:GPV33.1");
+    assert.equal(last().text, "👍 Група 33. Графік надійде за хвилину-дві.");
+    assert.equal(saved().grp, "GPV33.1");
+    assert.deepEqual(dispatched, ["address"]);
+    await tap(7, "ln:GPV1.1");
+    assert.equal(saved().grp, "GPV33.1");
+    await msg(7, "ще щось");
+    assert.match(last().text, /Адреса ще перевіряється/);
+  });
+  test("«Не знаю»; GitHub не відповів; нова адреса — питаємо знову; /delete стирає", async () => {
+    pending();
+    line();
+    await tap(7, "ln:?");
+    assert.equal(last().text, "Поки візьму групу 1. Якщо світло вимикатимуть не за графіком, змініть групу через /address.");
+    assert.equal(saved().grp, "GPV1.1");
+    line();
+    ghStatus = 500;
+    await tap(7, "ln:GPV1.1");
+    assert.equal(last().text, "👍 Група 1. Графік надійде під час наступної перевірки (до 10 хв).");
+    db.prepare("UPDATE users SET state = 'awaiting_house' WHERE chat_id = 7").run();
+    await msg(7, "7");
+    assert.equal(saved(), null);
+    line();
+    await tap(7, "del:yes");
+    assert.equal(saved(), null);
+  });
+});
+
 describe("графік, скопійований закладкою", () => {
   const { date: TODAY } = kyivNow();
   const TOMORROW = kyivNow(new Date(kyivMs(TODAY, 0) + 36 * 3600000)).date;

@@ -7,6 +7,7 @@ import { whenLight } from "./schedule.js";
 import { factText } from "./svitlo-text.js";
 import { getEmergency, EMERGENCY_NOW_TEXT, EMERGENCY_MARK } from "./emergency.js";
 import { svitloFact } from "./svitlo.js";
+import { openLine } from "./line.js";
 
 export async function showNow(env, chatId, user) {
   if (!user || user.state !== "active") return showStatus(env, chatId, user);
@@ -19,16 +20,19 @@ export async function showNow(env, chatId, user) {
 }
 
 // Адреса ще не підтверджена. Сайт ДТЕК не пускає перевірку (meta site_refused) — чекати, можливо, доведеться довго
-export const pendingText = async (env) => (await getMeta(env, "site_refused"))
-  ? "⏳ Адреса ще чекає на перевірку: сайт ДТЕК зараз недоступний для бота. Я напишу, щойно її перевірю."
-  : "⏳ Адреса ще перевіряється, зачекайте трохи.";
+export async function pendingText(env, chatId, user) {
+  if (await openLine(env, chatId, user)) return "Виберіть, будь ласка, групу кнопкою вище.";
+  return (await getMeta(env, "site_refused"))
+    ? "⏳ Адреса ще чекає на перевірку: сайт ДТЕК зараз недоступний для бота. Я напишу, щойно її перевірю."
+    : "⏳ Адреса ще перевіряється, зачекайте трохи.";
+}
 
 export async function showStatus(env, chatId, user) {
   if (!user || user.state === "awaiting_street" || user.state === "awaiting_house") {
     return send(env, chatId, "Спершу вкажіть адресу — /address");
   }
   if (user.state === "pending") {
-    return send(env, chatId, await pendingText(env));
+    return send(env, chatId, await pendingText(env, chatId, user));
   }
   if (user.state === "stopped") {
     return send(env, chatId, "Ви відписані від сповіщень. /start — підписатися знову.");

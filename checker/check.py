@@ -35,6 +35,7 @@ from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
 from svitlo import worker_report, SVITLO_MUTE_KB, svitlo_target, svitlo_fact
 from emergency import state_from_db, broadcast_text, schedule_note, site_back_watch
+from line import lines_of, line_for, save_lines, forget_lines, ask_line
 from group_fix import group_fixes, group_fix_after
 from pin import pin_eligible, pin_all
 
@@ -116,12 +117,10 @@ def known_schedules(users) -> dict:
 ASK_AGAIN = timedelta(hours=3)  # будинку в Yasno немає або в ньому дві лінії — вдруге питаємо не раніше
 
 
-def yasno_seen(db, now) -> dict:
-    """meta yasno_seen = {відбиток адреси: [коли питали, групи]} — щоб не питати Yasno про ту саму адресу щоперевірки."""
+def yasno_seen(raw, now) -> dict:
+    """meta yasno_seen = {відбиток адреси: [коли питали, групи, будинок]} — щоб не питати Yasno про ту саму адресу щоперевірки."""
     try:
-        rows = db.q("SELECT value FROM meta WHERE key = 'yasno_seen'")
-        old = json.loads(rows[0]["value"]) if rows else {}
-        return {k: v for k, v in old.items() if timedelta(0) <= now - datetime.fromisoformat(v[0]) < ASK_AGAIN}
+        return {k: v for k, v in json.loads(raw or "{}").items() if timedelta(0) <= now - datetime.fromisoformat(v[0]) < ASK_AGAIN}
     except Exception:
         return {}
 
@@ -130,16 +129,16 @@ def yasno_groups(u, seen, now):
     """-> (будинок, [групи]); груп немає — не знайдено; None — Yasno не відповідає."""
     key = hashlib.sha256(f"{u['street']}|{u['house']}".encode()).hexdigest()[:16]
     if key in seen:
-        return u["house"], seen[key][1]
+        return seen[key][2] if len(seen[key]) > 2 else u["house"], seen[key][1]
     found = yasno_house(u["street"], u["house"])
     if found and len(found[1]) != 1:
-        seen[key] = [now.isoformat(timespec="seconds"), found[1]]
+        seen[key] = [now.isoformat(timespec="seconds"), found[1], found[0]]
     return found
 
 
 def house_without_block(u, resp, users, fixes, seen, now):
     """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група, закріплена адміном (/group_fix),
-    з Yasno або від сусідів із того самого будинку. У будинку дві лінії — самі не вгадуємо, адреса чекає.
+    з Yasno або від сусідів із того самого будинку. У будинку дві лінії — груп дві, вибере людина.
     None — дізнатися нема звідки, адреса чекає далі."""
     houses = (resp or {}).get("data") or {}
     key = find_house(houses, u["house"]) if houses else None
@@ -153,7 +152,7 @@ def house_without_block(u, resp, users, fixes, seen, now):
         return {"data": {h: {} for h in some}} if some else None
     house, groups = yasno_groups(u, seen, now) or (None, [])
     if groups:
-        return {"data": {house: {"sub_type_reason": groups}}} if len(groups) == 1 else None
+        return {"data": {house: {"sub_type_reason": groups}}}
     near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
             if x["state"] == "active" and x["street"] == u["street"] and x["grp"]}
     return {"data": near} if near and find_house(near, u["house"]) else None
@@ -334,9 +333,9 @@ def main() -> int:
 
     now = datetime.now(KYIV)
     fixes = group_fixes(db)
-    marks = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%' OR key IN ('site_refused', 'site_empty')")}
+    marks = {r["key"]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'street:%' OR key LIKE 'line:%' OR key IN ('site_refused', 'site_empty', 'yasno_seen')")}
     refused_at, known_empty = marks.pop("site_refused", None), bool(marks.pop("site_empty", None))
-    query = streets_to_ask({k[7:]: v for k, v in marks.items()}, users, fixes, now)
+    query = streets_to_ask({k[7:]: v for k, v in marks.items() if k.startswith("street:")}, users, fixes, now)
     log(f"Користувачів: {len(users)} (нових адрес: {len(pending)}), запитів вулиць до ДТЕК: {len(query)}")
 
     site, refused = read_site(db, query, {u["street"] for u in pending}, refused_at, known_empty, now)
@@ -379,7 +378,8 @@ def main() -> int:
     outbox, updates = {}, {}
     pin_jobs = {}
     waiting = []  # нові адреси, які не перевірити, бо сайт не пускає
-    seen = yasno_seen(db, now) if gone and pending else {}
+    lines, lines_new, asked = lines_of(marks), {}, set()  # будинки з двома лініями: вибір людей
+    seen = yasno_seen(marks.get("yasno_seen"), now) if gone and pending else {}
     seen_before = dict(seen)
     fix_site = {}  # адреса з ручною групою -> група, яку зараз вказує сайт
 
@@ -406,15 +406,34 @@ def main() -> int:
         cid, street, house = u["chat_id"], u["street"], u["house"]
         resp = houses_by_street.get(street)
 
+        line = line_for(lines, u)
+
         if u["state"] == "pending":
-            if gone:
+            own = None
+            if line:
+                own = line.get("grp")
+                grp = own or fixes.get(f"{street}|{line['house']}")
+                if not grp:
+                    continue  # чекаємо, поки людина вибере лінію кнопкою
+                resp = {"data": {line["house"]: {"sub_type_reason": [grp]}}}
+            elif gone:
                 resp = house_without_block(u, resp, users, fixes, seen, now)
             if resp is None:  # помилка запиту — спробуємо наступного разу
                 if refused:
                     waiting.append(u)
                 continue
-            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, fixes, kbs[cid], sv_target, note, refused)
+            homes = resp.get("data") or {}
+            key = find_house(homes, house) if homes else None
+            groups = list(dict.fromkeys(homes[key].get("sub_type_reason") or [])) if key else []
+            if len(groups) > 1 and not fixes.get(f"{street}|{key}"):
+                outbox[cid] = [ask_line(street, key, groups, days_of, emergency)]
+                lines_new[cid] = {"addr": f"{street}|{house}", "house": key, "groups": groups}
+                asked.add(cid)
+                continue
+            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, {} if own else fixes, kbs[cid], sv_target, note, refused)
             upd(u, **new)
+            if own:  # адреса тепер із номером, як у списку будинків
+                lines_new[cid] = {**line, "addr": f"{street}|{new['house']}"}
             if new["state"] == "active":
                 log(f"{anon(cid)}: адресу підтверджено ({group_name(new['grp']) or 'без групи'})")
                 if new["grp"] and pin_eligible(cid):
@@ -441,6 +460,8 @@ def main() -> int:
             if site_grp:
                 fix_site[f"{street}|{house}"] = site_grp
             grp = fixes[f"{street}|{house}"]
+        if line and line.get("grp"):  # лінію вибрала сама людина: ні сайт, ні /group_fix її не змінюють
+            grp = line["grp"]
         if not grp:
             continue
 
@@ -498,7 +519,9 @@ def main() -> int:
     # ---------- розсилка (паралельно) і одне пакетне оновлення бази
     if outbox or pin_jobs:
         ensure_writable(db)
+    save_lines(db, {c: lines_new.pop(c) for c in asked})  # до надсилання: кнопку можуть натиснути одразу
     results = send_all(outbox)
+    forget_lines(db, [c for c in asked if results.get(c) != "ok"])
     if broadcast:
         broadcast_done(db, broadcast, bc_raw, bc_ids, results)
     for cid, st in results.items():
@@ -511,6 +534,9 @@ def main() -> int:
             upd(u, state="stopped")
             log(f"{anon(cid)}: заблокував бота — відписано")
     apply_updates(db, list(updates.values()))
+    save_lines(db, {c: v for c, v in lines_new.items() if results.get(c) == "ok"})
+    if asked:
+        log(f"Будинки з двома лініями: попросили вибрати групу {len(asked)}")
     told = [{"k": f"wait_told:{c}", "v": f"{u['street']}|{u['house']}"} for c, u in waiting.items() if results.get(c) == "ok"]
     if told:
         db.q("INSERT INTO meta (key, value) SELECT json_extract(j.value, '$.k'), json_extract(j.value, '$.v') "

@@ -9,6 +9,7 @@ import { showNow, showStatus, pendingText, setWarn, sendFeedback, onAdminReply }
 import { addSource, onSvitloCmd, onSourceCallback } from "./svitlo-admin.js";
 import { onBeaconAdd, onBeaconCmd, setBeaconMode } from "./beacon.js";
 import { isSiteSchedule, onSiteSchedule, onSiteScheduleCallback } from "./site-schedule.js";
+import { onLine } from "./line.js";
 import { onEmergencyCmd, onEmergencyCallback } from "./emergency.js";
 import {
   broadcastHtml,
@@ -190,7 +191,7 @@ export async function onMessage(env, msg, origin) {
     case "awaiting_house":
       return onHouseText(env, chatId, user, text);
     case "pending":
-      return send(env, chatId, await pendingText(env));
+      return send(env, chatId, await pendingText(env, chatId, user));
     case "stopped":
       return send(env, chatId, "Ви відписані від сповіщень. /start — підписатися знову.");
     default:
@@ -270,6 +271,11 @@ export async function onCallback(env, cb) {
     await clearButtons();
     if (data === "rm:no") return send(env, chatId, "Нагадування скасовано.");
     return sendReminders(env, chatId);
+  }
+
+  if (data.startsWith("ln:")) {
+    await clearButtons();
+    return onLine(env, chatId, data);
   }
 
   if (data === "warn:on" || data === "warn:no") {
