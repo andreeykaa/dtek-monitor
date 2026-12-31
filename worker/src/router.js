@@ -8,6 +8,7 @@ import { askStreet, chooseStreet, takeHint, onStreetText, onHouseText, submitHou
 import { showNow, showStatus, pendingText, setWarn, sendFeedback, onAdminReply } from "./user.js";
 import { addSource, onSvitloCmd, onSourceCallback } from "./svitlo-admin.js";
 import { onBeaconAdd, onBeaconCmd, setBeaconMode } from "./beacon.js";
+import { isSiteSchedule, onSiteSchedule, onSiteScheduleCallback } from "./site-schedule.js";
 import { onEmergencyCmd, onEmergencyCallback } from "./emergency.js";
 import {
   broadcastHtml,
@@ -86,6 +87,9 @@ export async function onMessage(env, msg, origin) {
   if (isAdmin(env, chatId) && msg.reply_to_message && !cmd) {
     if (await onAdminReply(env, msg)) return;
   }
+
+  // графік, скопійований закладкою зі сторінки ДТЕК
+  if (isAdmin(env, chatId) && isSiteSchedule(text)) return onSiteSchedule(env, chatId, text);
 
   // відгук: «/feedback текст» одразу, або «/feedback» → наступне повідомлення
   const fbWaiting = await getMeta(env, `fbwait:${chatId}`);
@@ -213,6 +217,10 @@ export async function onCallback(env, cb) {
   if ((data === "gfa" || data.startsWith("gfx:")) && isAdmin(env, chatId)) {
     await clearButtons();
     return onGroupFixCallback(env, chatId, data);
+  }
+  if (data.startsWith("sf:") && isAdmin(env, chatId)) {
+    await clearButtons();
+    return onSiteScheduleCallback(env, chatId, data);
   }
   if (/^em:(no|(on|off):(all|quiet)|on:(all|quiet):e)$/.test(data) && isAdmin(env, chatId)) {
     await clearButtons();

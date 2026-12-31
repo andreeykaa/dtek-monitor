@@ -16,6 +16,8 @@ import { SVITLO_CRON } from "../worker/src/svitlo.js";
 import { beaconStep, beaconAskText } from "../worker/src/beacon.js";
 import { classifyNews, isExtreme } from "../worker/src/news-text.js";
 import { NEWS_CRON, onNews } from "../worker/src/news.js";
+import { parseSiteSchedule } from "../worker/src/site-schedule.js";
+import vm from "node:vm";
 import { resetFlood } from "../worker/src/limits.js";
 
 const SCHEMA = fs.readFileSync(new URL("../worker/schema.sql", import.meta.url), "utf8");
@@ -1772,5 +1774,101 @@ describe("маячок у будинку: пробний режим", () => {
     await tick();
     assert.equal(sent.length, 2);
     assert.match(sent[1].text, /знову на зв'язку \(перерва 16 хв\)/);
+  });
+});
+
+describe("графік, скопійований закладкою", () => {
+  const { date: TODAY } = kyivNow();
+  const TOMORROW = kyivNow(new Date(kyivMs(TODAY, 0) + 36 * 3600000)).date;
+  const dm = (iso) => iso.split("-").reverse().join(".");
+  // час оновлення: n хв тому
+  const upd = (n) => {
+    const k = kyivNow(new Date(Date.now() - n * 60000));
+    return `${dm(k.date)} ${String(Math.floor(k.minute / 60)).padStart(2, "0")}:${String(k.minute % 60).padStart(2, "0")}`;
+  };
+  const rest = Array.from({ length: 60 }, (_, i) => i + 1).filter((g) => g !== 33).join(",");
+  const day = (iso, g33) => `${dm(iso)}\n33: ${g33}\n${rest}: немає`;
+  const text = (update, ...days) => ["Графік ДТЕК", `Оновлено: ${update}`, ...days].join("\n");
+  const OLD = ["no", "no", ...Array(22).fill("yes")];
+  const people = (update, days = { [TODAY]: OLD }) => {
+    addActive(1, { last_text: `графік\n<i>Оновлено ДТЕК: ${update}</i>` });
+    db.prepare("UPDATE users SET last_days = ? WHERE chat_id = 1").run(JSON.stringify(days));
+  };
+  const meta = (k) => db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value;
+
+  test("закладка й бот розуміють графік однаково", async () => {
+    const fact = JSON.parse(fs.readFileSync(new URL("../checker/manual_fact.json", import.meta.url), "utf8"));
+    const ts = Object.keys(fact.data)[0];
+    fact.data[ts]["GPV7.1"] = { ...fact.data[ts]["GPV7.1"], 1: "maybe", 2: "mfirst", 3: "yes", 4: "msecond" };
+    for (let h = 1; h <= 24; h++) fact.data[ts]["GPV8.1"][h] = "yes";
+    let copied;
+    await vm.runInNewContext(fs.readFileSync(new URL("../tools/schedule-bookmarklet.js", import.meta.url), "utf8"), {
+      DisconSchedule: { fact },
+      navigator: { clipboard: { writeText: async (t) => (copied = t) } },
+      alert: () => {},
+    });
+    const got = parseSiteSchedule(copied);
+    assert.equal(got.update, fact.update);
+    const want = Object.fromEntries(
+      Object.entries(fact.data[ts]).map(([g, d]) => [g, Array.from({ length: 24 }, (_, i) => d[i + 1])])
+    );
+    assert.deepEqual(got.days, { [kyivNow(new Date(ts * 1000)).date]: want });
+  });
+  test("підтвердження: зміни, новий день, надсилання", async () => {
+    people(upd(120));
+    const u = upd(5);
+    await msg(ADMIN, text(u, day(TODAY, "0-3:30"), day(TOMORROW, "1-2")));
+    assert.equal(
+      last().text,
+      `📋 Графік ДТЕК, оновлено ${u.slice(0, 5)} о ${u.slice(11)}\n• ${dm(TODAY).slice(0, 5)} – зміни для 1 групи\n` +
+        `• ${dm(TOMORROW).slice(0, 5)} – новий графік\n\nНадіслати людям?`
+    );
+    assert.equal(meta("manual_fact"), undefined);
+    const [send, no] = last().reply_markup.inline_keyboard[0];
+    assert.ok(Buffer.byteLength(send.callback_data) <= 64);
+    await tap(1, send.callback_data); // не адмін
+    assert.equal(meta("manual_fact"), undefined);
+    await tap(ADMIN, no.callback_data);
+    assert.equal(last().text, "Скасовано, людям нічого не надіслано.");
+    await tap(ADMIN, send.callback_data); // уже скасовано
+    assert.equal(meta("manual_fact"), undefined);
+    await msg(ADMIN, text(u, day(TODAY, "0-3:30")));
+    await tap(ADMIN, last().reply_markup.inline_keyboard[0][0].callback_data);
+    assert.equal(last().text, "✅ Графік прийнято. Люди отримають його за хвилину-дві.");
+    assert.deepEqual(dispatched, ["schedule"]);
+    assert.deepEqual(JSON.parse(meta("manual_fact")).days[TODAY]["GPV33.1"].slice(0, 5), ["no", "no", "no", "first", "yes"]);
+  });
+  test("той самий і старіший графік", async () => {
+    const u = upd(60);
+    people(u);
+    await msg(ADMIN, text(u, day(TODAY, "0-2")));
+    assert.equal(last().text, "Цей графік у людей уже є.");
+    await msg(ADMIN, text(upd(90), day(TODAY, "0-5")));
+    assert.equal(
+      last().text,
+      `⚠️ Цей графік старіший за той, що вже є в людей (${u.slice(0, 5)} о ${u.slice(11)}). Оновіть сторінку ДТЕК і скопіюйте ще раз.`
+    );
+    await msg(ADMIN, text(upd(90), day(TODAY, "0-5"), day(TOMORROW, "1-2"))); // але завтрашнього дня люди ще не мають
+    assert.match(last().text, /новий графік/);
+    assert.doesNotMatch(last().text, /зміни/);
+  });
+  test("пошкоджений, неповний, із майбутнього; не від адміна", async () => {
+    people(upd(120));
+    const good = text(upd(5), day(TODAY, "0-3"));
+    for (const t of [
+      good.replace("33: 0-3\n", ""),
+      good.replace("0-3", "0-25"),
+      good.replace("0-3", "3-0"),
+      good.replace("0-3", "0-3:"),
+      good.replace("Оновлено: ", ""),
+      good.split("\n").slice(0, 2).join("\n"),
+      text(upd(-600), day(TODAY, "0-3")),
+    ]) {
+      await msg(ADMIN, t);
+      assert.equal(last().text, "Не вдалося прочитати графік. Скопіюйте його закладкою ще раз.");
+    }
+    await msg(1, good);
+    assert.doesNotMatch(last().text, /Надіслати людям/);
+    assert.equal(meta("manual_draft"), undefined);
   });
 });

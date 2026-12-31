@@ -990,6 +990,32 @@ class NoScheduleTest(unittest.TestCase):
         at(50)
         self.assertEqual(self.texts(1), [])                  # лише раз
 
+    def test_pasted_fact_while_refused(self):
+        """Графік, який адмін підтвердив у боті (meta manual_fact)."""
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+
+        def paste(value):
+            self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('manual_fact', ?)", (value,))
+        light, d0 = ["yes"] * 24, DAY.date().isoformat()
+        fact = lambda update: json.dumps({"update": update, "days": {d0: {"GPV33.1": light}}})
+        self.add(1)
+        self.run_at(9, 0)                                    # із сайту: «Оновлено ДТЕК» 10:00
+        before = self.row(1)["last_days"]
+        patch("fetch_site", refuse)
+        at = lambda m: self.run_gone(DAY + timedelta(hours=9, minutes=m), check.BLOCK_GONE)
+        for m, value in ((10, fact("17.11.2026 08:00")), (20, "{зіпсовано")):  # старіший; незрозумілий
+            paste(value)
+            at(m)
+            self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
+        paste(fact("17.11.2026 12:00"))
+        at(30)
+        self.assertEqual(len(self.texts(1)), 1)
+        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+        self.assertIn("Оновлено ДТЕК: 17.11.2026 12:00", self.texts(1)[0])
+        at(40)
+        self.assertEqual(self.texts(1), [])                  # лише раз
+
     def test_channel_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):
             raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")

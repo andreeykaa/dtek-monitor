@@ -145,6 +145,25 @@ def manual_days() -> dict:
         return {}
 
 
+def pasted_days(db) -> dict:
+    """Графік, який адмін скопіював закладкою й підтвердив у боті (meta manual_fact, worker/src/site-schedule.js)."""
+    try:
+        rows = db.q("SELECT value FROM meta WHERE key = 'manual_fact'")
+        if not rows:
+            return {}
+        fact, near = json.loads(rows[0]["value"]), {d for d, _ in today_tomorrow()}
+        at = update_time(fact["update"])
+        return {d: (at, groups) for d, groups in fact["days"].items() if d in near}
+    except Exception as e:  # ручний графік ніколи не має ламати основну перевірку
+        log(f"Графік від адміна: помилка {type(e).__name__}")
+        return {}
+
+
+def newest(*sources) -> dict:
+    """Для кожного дня — найновіший із графіків {дата: (час, групи)}."""
+    return {d: max((s[d] for s in sources if d in s), key=lambda x: x[0]) for d in {d for s in sources for d in s}}
+
+
 def update_time(text) -> datetime:
     return datetime.strptime(text, "%d.%m.%Y %H:%M")
 
@@ -153,8 +172,8 @@ def backup_schedules(db, users, now):
     """Сайт не пускає: графік із каналу або доданий вручну — що новіше для кожного дня.
     Старіший за графік, який люди вже мають (із сайту чи каналу), його не замінює — лише доповнює дні й групи,
     яких у людей немає. -> ({група: {дата: години}}, час під графіком) або (None, None)."""
-    manual, channel = manual_days(), read_channel(db, now)
-    best = {d: max((s[d] for s in (manual, channel) if d in s), key=lambda x: x[0]) for d in {*manual, *channel}}
+    manual, channel = newest(manual_days(), pasted_days(db)), read_channel(db, now)
+    best = newest(manual, channel)
     if not best:
         return None, None
     for d, (at, _) in sorted(best.items()):

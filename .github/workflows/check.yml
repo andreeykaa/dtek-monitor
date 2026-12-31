@@ -18,6 +18,7 @@ run-name: >-
    || inputs.reason == 'broadcast' && 'Розсилка'
    || inputs.reason == 'emergency' && 'Аварійний режим'
    || inputs.reason == 'group' && 'Ручна група'
+   || inputs.reason == 'schedule' && 'Графік від адміна'
    || inputs.reason == 'site' && 'Спроба сайту поза чергою'
    || 'Вручну' }}
 
