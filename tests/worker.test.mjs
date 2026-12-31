@@ -1045,6 +1045,31 @@ describe("Світлобот (пробний режим)", () => {
     assert.equal(sent.length, 1); // без повторів
   });
 
+  test("п'ять джерел змінилися одночасно — у межах лімітів Cloudflare, кожному одне повідомлення", async () => {
+    const list = [1, 2, 3, 4, 5].map((n) => ({ ...SRC, id: `c${n}`, channel: `c${n}`, live: true, targets: [{ street: "вул. Хрещатик", house: String(n) }] }));
+    db.prepare("UPDATE meta SET value = ? WHERE key = 'svitlo_sources'").run(JSON.stringify(list));
+    for (let i = 0; i < 50; i++) addActive(1000 + i, { street: "вул. Хрещатик", house: String((i % 5) + 1) });
+    page = OFF;
+    await svitlo();
+    let queries = 0;
+    let external = 0;
+    const real = db;
+    const net = globalThis.fetch;
+    globalThis.fetch = (...a) => (external++, net(...a));
+    db = { prepare: (sql) => (queries++, real.prepare(sql)) };
+    try {
+      page = OFF + ON;
+      await svitlo();
+    } finally {
+      db = real;
+    }
+    assert.ok(queries <= 45, `запитів до бази: ${queries}`);
+    assert.ok(external <= 48, `зовнішніх запитів: ${external}`);
+    await svitlo();
+    assert.equal(sent.length, 50);
+    assert.equal(new Set(sent.map((m) => m.chat_id)).size, 50);
+  });
+
   test("в аварійному режимі повідомлення без рядків «за графіком»", async () => {
     const days = JSON.stringify({ "2026-12-07": Array(24).fill("yes") });
     db.prepare("INSERT OR REPLACE INTO users (chat_id, state, street, house, last_days) VALUES (1, 'active', 'просп. Зразківський', '7', ?)").run(days);

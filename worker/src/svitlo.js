@@ -5,8 +5,7 @@
 
 import { addrText } from "./ui.js";
 import { esc, send } from "./telegram.js";
-import { setMeta, getMeta } from "./db.js";
-import { getEmergency } from "./emergency.js";
+import { setMeta, getMeta, getMetas, setMetas } from "./db.js";
 import { kyivNow, kyivMs, hmMin, scheduleAt, MIN } from "./schedule.js";
 import { parseSvitlo, svitloText, svitloIntro } from "./svitlo-text.js";
 
@@ -29,17 +28,14 @@ const svitloMuted = async (env, chatId) => (await getMeta(env, `svitlo_mute:${ch
 
 // Мешканці адрес джерела, які отримують його повідомлення
 export async function svitloRecipients(env, src) {
-  const all = [];
-  for (const t of src.targets) {
-    const { results } = await env.DB.prepare(
-      "SELECT u.chat_id, u.last_days FROM users u WHERE u.state = 'active' AND u.street = ? AND u.house = ? " +
-        "AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = 'svitlo_mute:' || u.chat_id AND m.value = '1')"
-    )
-      .bind(t.street, t.house)
-      .all();
-    all.push(...results);
-  }
-  return all;
+  const { results } = await env.DB.prepare(
+    "SELECT u.chat_id, u.last_days FROM users u JOIN json_each(?) t " +
+      "ON u.street = json_extract(t.value, '$.street') AND u.house = json_extract(t.value, '$.house') WHERE u.state = 'active' " +
+      "AND NOT EXISTS (SELECT 1 FROM meta m WHERE m.key = 'svitlo_mute:' || u.chat_id AND m.value = '1') ORDER BY t.key, u.chat_id"
+  )
+    .bind(JSON.stringify(src.targets))
+    .all();
+  return results;
 }
 
 // Фактичний стан для користувача: {on, date, minute, src} або null (немає джерела, вимкнено, відмовився, дані застарілі)
@@ -86,8 +82,9 @@ export async function drainQueue(env, budget = { left: SV_SEND_MAX }) {
 const SVITLO_ALERT_AFTER = 5; // невдач поспіль (~10 хв) до попередження адміну
 
 // Стан джерела для журналу перевірки на GitHub (без особистих даних: канали публічні)
-const svitloStatus = (env, src, st) =>
-  setMeta(env, `svitlo_status:${src.id}`, JSON.stringify({ at: new Date().toISOString(), live: !!src.live, ...st }));
+const svitloStatus = (src, st) => ({
+  [`svitlo_status:${src.id}`]: JSON.stringify({ at: new Date().toISOString(), live: !!src.live, ...st }),
+});
 
 // Читання одного каналу: -> {events, reason}
 export async function readChannel(channel) {
@@ -108,20 +105,29 @@ export async function onSvitlo(env) {
   // спершу — те, що лишилось у черзі з минулих запусків
   const budget = { left: SV_SEND_MAX };
   await drainQueue(env, budget);
-  for (const src of await getSources(env)) {
+  const sources = await getSources(env);
+  if (!sources.length) return;
+  // Ліміт — 50 запитів до бази на запуск, тож спільне для всіх джерел читаємо одним запитом, а сторінки каналів — одночасно
+  const [saved, admin, pages] = await Promise.all([
+    getMetas(env, ["emergency", ...sources.flatMap((s) => [`svitlo:${s.id}`, `svitlo_fail:${s.id}`])]),
+    env.DB.prepare("SELECT last_days FROM users WHERE chat_id = ?").bind(env.ADMIN_CHAT_ID).first(),
+    Promise.all(sources.map((s) => readChannel(s.channel))),
+  ]);
+  const known = (key) => JSON.parse(saved[key] || "null");
+  for (const [i, src] of sources.entries()) {
     try {
-      await onSvitloSource(env, src, budget);
+      await onSvitloSource(env, src, budget, { page: pages[i], known, admin });
     } catch (e) {
       console.error(`svitlo ${src.id}:`, e?.stack || e);
     }
   }
 }
 
-async function onSvitloSource(env, src, budget) {
+async function onSvitloSource(env, src, budget, { page, known, admin }) {
   const sid = src.id;
-  const prev = JSON.parse((await getMeta(env, `svitlo:${sid}`)) || "null");
-  const { events, reason } = await readChannel(src.channel);
-  const fail = JSON.parse((await getMeta(env, `svitlo_fail:${sid}`)) || "null"); // {n, since, alerted}
+  const prev = known(`svitlo:${sid}`);
+  const { events, reason } = page;
+  const fail = known(`svitlo_fail:${sid}`); // {n, since, alerted}
   const name = src.targets.map(addrText).join("; ");
   if (reason) {
     console.error(`svitlo ${sid}:`, reason);
@@ -135,8 +141,7 @@ async function onSvitloSource(env, src, budget) {
       );
       cur.alerted = !!res.ok; // не доставили — спробуємо на наступному запуску
     }
-    await setMeta(env, `svitlo_fail:${sid}`, JSON.stringify(cur));
-    await svitloStatus(env, src, { ok: false, reason, fails: cur.n });
+    await setMetas(env, { [`svitlo_fail:${sid}`]: JSON.stringify(cur), ...svitloStatus(src, { ok: false, reason, fails: cur.n }) });
     return;
   }
   if (fail) {
@@ -150,10 +155,9 @@ async function onSvitloSource(env, src, budget) {
   const last = events[events.length - 1];
   const status = { ok: true, post: last.id, on: last.on, event: `${last.date} ${hmMin(last.minute)}` };
   if (prev && prev.id === last.id) {
-    await svitloStatus(env, src, { ...status, sent: prev.sent || null });
+    await setMetas(env, svitloStatus(src, { ...status, sent: prev.sent || null }));
     return;
   }
-  const admin = await env.DB.prepare("SELECT last_days FROM users WHERE chat_id = ?").bind(env.ADMIN_CHAT_ID).first();
   const next = {
     id: last.id,
     on: last.on,
@@ -171,7 +175,7 @@ async function onSvitloSource(env, src, budget) {
     const quiet = kyivNow().minute < 7 * 60;
     const opt = quiet ? { disable_notification: true } : {};
     // графіки не діють — лише факт, без рядків «за графіком»
-    const emergency = await getEmergency(env);
+    const emergency = known("emergency");
     // «Світло було …» рахуємо від часу, який бачили мешканці: Світлобот рахує від останнього блимання, про яке ми мовчали.
     // Після перерви в читанні каналу могли пропустити справжні відключення — тоді віримо Світлоботу
     const ev = { ...last };
@@ -200,14 +204,15 @@ async function onSvitloSource(env, src, budget) {
     const d = await drainQueue(env, budget);
     if (items.length && d.ok === 0 && d.left >= items.length) {
       // нічого не дійшло (тимчасовий збій або вичерпано межу запуску) — подію не позначаємо обробленою, черга спробує ще раз
-      await svitloStatus(env, src, { ...status, sent: { id: last.id, ok: false, retry: true, of: items.length } });
-      await setMeta(env, `svitlo:${sid}`, JSON.stringify({ ...next, sent: { id: last.id, ok: false, of: items.length, queued: true } }));
+      await setMetas(env, {
+        [`svitlo:${sid}`]: JSON.stringify({ ...next, sent: { id: last.id, ok: false, of: items.length, queued: true } }),
+        ...svitloStatus(src, { ...status, sent: { id: last.id, ok: false, retry: true, of: items.length } }),
+      });
       return;
     }
     next.sent = { id: last.id, ok: d.left === 0 && d.failed === 0, n: d.ok, of: items.length, live: !!src.live, ...(d.left ? { queued: d.left } : {}) };
   } else {
     next.sent = prev?.sent || null;
   }
-  await setMeta(env, `svitlo:${sid}`, JSON.stringify(next));
-  await svitloStatus(env, src, { ...status, sent: next.sent });
+  await setMetas(env, { [`svitlo:${sid}`]: JSON.stringify(next), ...svitloStatus(src, { ...status, sent: next.sent }) });
 }
