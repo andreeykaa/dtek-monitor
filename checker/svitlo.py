@@ -39,7 +39,7 @@ def worker_report(db, now):
         else:
             log(f"{tag}: не вдається прочитати канал ({st.get('fails')} раз поспіль): {st.get('reason')}")
     news = json.loads(rows.get("news") or "{}")
-    for ch in ("dtek_ua", "VA_Kyiv"):
+    for ch in ("dtek_ua", "VA_Kyiv", "Ukrenergo"):
         if ch in news:
             n = news[ch]
             log(f"Новини {ch}: " + (f"читання ок ({hm_(n['at'])}), останній допис №{n.get('id')}" if n.get("ok")

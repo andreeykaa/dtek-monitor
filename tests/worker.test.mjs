@@ -15,7 +15,7 @@ import { whenLight, fmtLeft, kyivNow, scheduleAt, kyivMs, schedOffAt } from "../
 import { parseSvitlo, svitloText, factText } from "../worker/src/svitlo-text.js";
 import { SVITLO_CRON } from "../worker/src/svitlo.js";
 import { beaconStep, beaconAskText } from "../worker/src/beacon.js";
-import { classifyNews, isExtreme } from "../worker/src/news-text.js";
+import { classifyNational, classifyNews, isExtreme } from "../worker/src/news-text.js";
 import { NEWS_CRON, onNews } from "../worker/src/news.js";
 import { parseSiteSchedule } from "../worker/src/site-schedule.js";
 import vm from "node:vm";
@@ -479,6 +479,15 @@ describe("новини про графіки: розпізнавання", () =>
   for (const p of posts) {
     test(`${p.at.slice(0, 10)} ${p.post}: ${p.kind}`, () => assert.equal(classifyNews(p.text), p.kind));
   }
+  for (const p of JSON.parse(fs.readFileSync(new URL("./ukrenergo-posts.json", import.meta.url), "utf8"))) {
+    test(`${p.at.slice(0, 10)} ${p.post}: ${p.kind}`, () => assert.equal(classifyNational(p.text), p.kind));
+  }
+  test("Укренерго: Київ поруч з іншими областями, скасування й обіцянка скасувати", () => {
+    assert.equal(classifyNational("У Києві та окремих районах Київщини діють аварійні відключення."), "all");
+    assert.equal(classifyNational("У Києві аварійні відключення скасовано."), "end");
+    assert.equal(classifyNational("Аварійні відключення у Києві будуть скасовані згодом."), null);
+    assert.equal(classifyNational("У Києві аварійні відключення скасовано. В окремих районах столиці діють аварійні відключення."), "unsure");
+  });
   test("без поділу на рядки район теж не стає всім містом", () => {
     for (const p of posts.filter((x) => x.kind === "part")) {
       assert.notEqual(classifyNews(p.text.replace(/\n/g, " ")), "all", p.post);
@@ -527,12 +536,12 @@ describe("новини про графіки: запитання адміну", 
     `<div class="tgme_widget_message_wrap js-widget_message_wrap"><div class="tgme_widget_message" data-post="${ch}/${id}">` +
     `<div class="tgme_widget_message_text js-message_text" dir="auto">${text}</div><time datetime="${new Date(at).toISOString()}"></time></div></div>`;
   const add = (ch, id, text, at) => (pages[ch] += post(ch, id, text, at));
-  const tick = async (n = 2) => {
-    for (let i = 0; i < n; i++) await onNews(env(), (now += 120_000)); // два запуски — обидва канали
+  const tick = async (n = 3) => {
+    for (let i = 0; i < n; i++) await onNews(env(), (now += 120_000)); // три запуски — усі канали
   };
   beforeEach(async () => {
     now = T0;
-    pages = { dtek_ua: post("dtek_ua", 10, ALL), VA_Kyiv: post("VA_Kyiv", 50, "Доброго ранку") };
+    pages = { dtek_ua: post("dtek_ua", 10, ALL), VA_Kyiv: post("VA_Kyiv", 50, "Доброго ранку"), Ukrenergo: post("Ukrenergo", 90, "Доброго ранку") };
     const tg = globalThis.fetch;
     globalThis.fetch = async (url, init) => {
       const ch = url.match(/^https:\/\/t\.me\/s\/(\w+)$/)?.[1];
@@ -557,6 +566,22 @@ describe("новини про графіки: запитання адміну", 
     await tap(ADMIN, "em:on:all:e");
     assert.ok(meta("emergency"));
     assert.match(meta("broadcast").html, /🚨 <b>Екстрені відключення по Києву<\/b>/);
+  });
+  test("Укренерго: питає, а коли режим уже ввімкнено — мовчить; назву «екстрені» не перебиває", async () => {
+    const OUT = "У столиці та чотирьох областях діють аварійні відключення електроенергії.";
+    add("Ukrenergo", 91, OUT);
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.match(sent[0].text, /по всьому Києву[\s\S]*Укренерго/);
+    assert.deepEqual(buttons(sent[0]), ["em:on:all", "em:on:quiet", "em:no"]);
+    setM("emergency", { at: "2026-12-02T07:00:00Z", extreme: true });
+    now += 3 * 3600_000;
+    add("Ukrenergo", 92, OUT);
+    await tick();
+    assert.equal(sent.length, 1);
+    add("Ukrenergo", 93, "У Києві скасовано аварійні відключення.");
+    await tick();
+    assert.deepEqual(buttons(sent[1]), ["em:off:all", "em:off:quiet", "em:no"]);
   });
   test("крон новин збігається з wrangler.toml і не запускає перевірку", async () => {
     assert.ok(fs.readFileSync(new URL("../worker/wrangler.toml", import.meta.url), "utf8").includes(`"${NEWS_CRON}"`));

@@ -1,18 +1,19 @@
-// Новини про графіки: канали ДТЕК і КМВА та банер сайту ДТЕК (його кладе в базу перевірка: meta banner = {text, at}).
+// Новини про графіки: канали ДТЕК, КМВА й Укренерго та банер сайту ДТЕК (його кладе в базу перевірка: meta banner = {text, at}).
 // Бот нічого не вмикає сам: питає адміна кнопками аварійного режиму (emergency.js).
 // Стан — meta news: {<канал>: {id, at, ok, fails, alerted}, banner: текст, last: {kind, key, at}}.
 
 import { esc, send } from "./telegram.js";
 import { getMeta, setMeta } from "./db.js";
-import { classifyNews, isExtreme } from "./news-text.js";
+import { classifyNational, classifyNews, isExtreme } from "./news-text.js";
 import { getEmergency, onButtons, offButtons, emergencyOnPreview, markExtreme } from "./emergency.js";
 import { kyivTime } from "./schedule.js";
 
 export const NEWS_CRON = "1-59/2 * * * *"; // як у wrangler.toml; окремо від Світлобота — у кожного запуску свої ліміти
-export const NEWS_CHANNELS = { dtek_ua: "ДТЕК", VA_Kyiv: "КМВА" };
+export const NEWS_CHANNELS = { dtek_ua: "ДТЕК", VA_Kyiv: "КМВА", Ukrenergo: "Укренерго" };
+const NATIONAL = "Ukrenergo"; // пише про всю країну — свої правила розпізнавання
 const MAX_AGE_MS = 6 * 3600_000; // старіші дописи (наприклад, після перерви) вже не новина
 const SAME_NEWS_MS = 90 * 60_000; // КМВА повторює дописи ДТЕК — про те саме двічі не питаємо
-const FAILS_TO_ALERT = 15; // ~1 год: кожен канал читаємо раз на 4 хв
+const FAILS_TO_ALERT = 10; // ~1 год: кожен канал читаємо раз на 6 хв
 const QUOTE_MAX = 700;
 
 const decode = (s) =>
@@ -88,9 +89,10 @@ async function propose(env, st, kind, item, now) {
   return true;
 }
 
-// Чи екстрені зараз за каналами: останній допис за добу про весь Київ (для тексту /emergency_on)
+// Чи екстрені зараз за каналами: останній допис за добу про весь Київ (для тексту /emergency_on).
+// Без Укренерго: воно завжди пише «аварійні» і перебило б «екстрені» від ДТЕК
 export async function extremeNow(now = Date.now()) {
-  const lists = await Promise.all(Object.keys(NEWS_CHANNELS).map(readPosts));
+  const lists = await Promise.all(Object.keys(NEWS_CHANNELS).filter((c) => c !== NATIONAL).map(readPosts));
   const last = lists
     .flat()
     .filter((p) => now - Date.parse(p.at) < 24 * 3600_000)
@@ -117,12 +119,15 @@ async function onChannel(env, st, channel, now) {
   const next = { id: top, ok: true, at: new Date(now).toISOString() };
   if (prev.id) {
     // кілька нових дописів одразу — важить останній про графіки
+    const classify = channel === NATIONAL ? classifyNational : classifyNews;
     const fresh = posts
       .filter((p) => p.id > prev.id && now - Date.parse(p.at) < MAX_AGE_MS)
-      .map((p) => ({ ...p, kind: classifyNews(p.text) }))
+      .map((p) => ({ ...p, kind: classify(p.text) }))
       .filter((p) => RANK.includes(p.kind));
     const p = fresh.at(-1);
-    if (p && !(await propose(env, st, p.kind, { ...p, from: NEWS_CHANNELS[channel], url: `https://t.me/${channel}/${p.id}` }, now))) {
+    // Укренерго нагадує про ті самі відключення кілька разів на день — коли режим уже ввімкнено, мовчимо
+    const known = p?.kind === "all" && channel === NATIONAL && (await getEmergency(env));
+    if (p && !known && !(await propose(env, st, p.kind, { ...p, from: NEWS_CHANNELS[channel], url: `https://t.me/${channel}/${p.id}` }, now))) {
       next.id = prev.id;
     }
   }
