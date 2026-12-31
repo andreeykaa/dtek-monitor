@@ -27,7 +27,7 @@ from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from channel import read_channel
-from yasno import read_yasno, yasno_house
+from yasno import read_yasno, yasno_house, yasno_houses
 from address import find_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
@@ -123,6 +123,9 @@ def house_without_block(u, resp, users, fixes):
     fixed = {k.split("|", 1)[1]: {"sub_type_reason": [g]} for k, g in fixes.items() if g and k.split("|", 1)[0] == u["street"]}
     if find_house(fixed, u["house"]):
         return {"data": fixed}
+    if not re.search(r"\d", u["house"]):  # замість номера — не номер: чекати нема чого, просимо ввести ще раз
+        some = yasno_houses(u["street"])
+        return {"data": {h: {} for h in some}} if some else None
     found = yasno_house(u["street"], u["house"])
     if found:
         return {"data": {found[0]: {"sub_type_reason": found[1]}}} if len(found[1]) == 1 else None

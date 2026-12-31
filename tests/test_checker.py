@@ -1062,12 +1062,15 @@ class NoScheduleTest(unittest.TestCase):
         self.add(2, state="pending", house="9а")
         self.add(3, state="pending", house="7")
         self.add(4, state="pending", house="99")
+        self.add(5, state="pending", house="Зразківський")   # замість номера — вулиця
         self.run_gone(DAY + timedelta(hours=9, minutes=10), check.BLOCK_GONE)
         self.assertEqual((self.row(2)["state"], self.row(2)["house"], self.row(2)["grp"]), ("active", "9А", "GPV5.1"))
         self.assertIn("Адресу підтверджено", self.texts(2)[0])
         for cid in (3, 4):
             self.assertEqual(self.row(cid)["state"], "pending")
             self.assertIn("перевірка адреси затримується", self.texts(cid)[0])
+        self.assertEqual(self.row(5)["state"], "awaiting_house")
+        self.assertIn("Є, наприклад: 9А, 17А, 7, 30", self.texts(5)[0])
 
     def test_yasno_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):

@@ -137,7 +137,7 @@ export async function onStreetText(env, chatId, text) {
 
 export async function onHouseText(env, chatId, user, text) {
   const house = text.trim();
-  if (!house || house.length > 20) {
+  if (!/\d/.test(house) || house.length > 20) { // буває, замість номера ще раз пишуть вулицю
     return send(env, chatId, "Введіть, будь ласка, лише номер будинку (напр. <i>7</i> або <i>12а</i>).");
   }
   return submitHouse(env, chatId, user.street, house);

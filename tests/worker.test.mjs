@@ -1777,6 +1777,14 @@ describe("маячок у будинку: пробний режим", () => {
   });
 });
 
+test("замість номера будинку — вулиця: перепитуємо одразу", async () => {
+  db.prepare("INSERT INTO users (chat_id, state, street) VALUES (7, 'awaiting_house', 'вул. Хрещатик')").run();
+  await msg(7, "Хрещатик");
+  assert.match(plain(last()), /лише номер будинку/);
+  assert.equal(user(7).state, "awaiting_house");
+  assert.deepEqual(dispatched, []);
+});
+
 describe("графік, скопійований закладкою", () => {
   const { date: TODAY } = kyivNow();
   const TOMORROW = kyivNow(new Date(kyivMs(TODAY, 0) + 36 * 3600000)).date;

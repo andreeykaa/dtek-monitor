@@ -110,3 +110,13 @@ def yasno_house(street, house):
     except Exception as e:
         log(f"Yasno: адресу не перевірено ({type(e).__name__})")
         return None
+
+
+def yasno_houses(street) -> list:
+    """Кілька перших будинків вулиці — для підказки «Є, наприклад: …». Не вийшло — []."""
+    try:
+        sid = next(s["id"] for s in fetch_yasno_addr("streets", query=street) if same_street(s["value"]) == same_street(street))
+        return list(dict.fromkeys(re.sub(r"\s+ввод\s+\d+$", "", x["value"]) for x in fetch_yasno_addr("houses", streetId=sid, query="")))
+    except Exception as e:
+        log(f"Yasno: список будинків не прочитано ({type(e).__name__})")
+        return []
