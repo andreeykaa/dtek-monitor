@@ -27,7 +27,7 @@ from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from channel import read_channel
-from yasno import read_yasno
+from yasno import read_yasno, yasno_house
 from address import find_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
@@ -114,16 +114,20 @@ def known_schedules(users) -> dict:
 
 def house_without_block(u, resp, users, fixes):
     """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група, закріплена адміном (/group_fix),
-    або від сусідів із того самого будинку.
+    з Yasno або від сусідів із того самого будинку. У будинку дві лінії — самі не вгадуємо, адреса чекає.
     None — дізнатися нема звідки, адреса чекає далі."""
     houses = (resp or {}).get("data") or {}
     key = find_house(houses, u["house"]) if houses else None
     if houses and (key is None or houses[key].get("sub_type_reason")):
         return resp
+    fixed = {k.split("|", 1)[1]: {"sub_type_reason": [g]} for k, g in fixes.items() if g and k.split("|", 1)[0] == u["street"]}
+    if find_house(fixed, u["house"]):
+        return {"data": fixed}
+    found = yasno_house(u["street"], u["house"])
+    if found:
+        return {"data": {found[0]: {"sub_type_reason": found[1]}}} if len(found[1]) == 1 else None
     near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
             if x["state"] == "active" and x["street"] == u["street"] and x["grp"]}
-    near.update({k.split("|", 1)[1]: {"sub_type_reason": [g]} for k, g in fixes.items()
-                 if g and k.split("|", 1)[0] == u["street"]})
     return {"data": near} if near and find_house(near, u["house"]) else None
 
 

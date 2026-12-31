@@ -1,9 +1,12 @@
 """Запасне джерело графіків, поки сайт ДТЕК не пускає: відкрите API Yasno (усі 60 груп, сьогодні й завтра; без ключа)."""
 
 import json
+import re
+import urllib.parse
 import urllib.request
 from datetime import datetime
 
+from address import norm_house
 from channel import GROUPS, HOUR
 from config import KYIV, log
 from schedule import today_tomorrow
@@ -65,3 +68,45 @@ def read_yasno() -> dict:
     except Exception as e:
         log(f"Yasno: не прочитано ({type(e).__name__}{f': {e}' if type(e) is ValueError else ''})")
         return {}
+
+
+# ---------- група будинку за адресою
+
+YASNO_ADDR = "https://app.yasno.ua/api/blackout-service/public/shutdowns/addresses/v2/"
+
+
+def fetch_yasno_addr(path, **query):
+    q = urllib.parse.urlencode({"regionId": 25, "dsoId": 902, **query})
+    with urllib.request.urlopen(f"{YASNO_ADDR}{path}?{q}", timeout=15) as r:
+        return json.load(r)
+
+
+def same_street(s) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[’ʼ`]", "'", str(s))).strip().lower()
+
+
+def yasno_house(street, house):
+    """-> (номер будинку, [групи]) або None — не знайдено чи Yasno недоступне. Будинок із двома лініями в Yasno —
+    «7 ввод 1» і «7 ввод 2»: тоді груп дві. У журнал — нічого про адресу: він публічний."""
+    try:
+        streets = [s for s in fetch_yasno_addr("streets", query=street) if same_street(s["value"]) == same_street(street)]
+        if len(streets) != 1:
+            return None
+        sid, want = streets[0]["id"], norm_house(house)
+        loose = lambda h: re.sub(r"/(?=[^\d/])", "", norm_house(h))  # «17/А» у ДТЕК — це «17А» у Yasno
+        for query in dict.fromkeys((want.upper(), re.match(r"\d*", want)[0])):  # Yasno віддає не більше 20 збігів
+            found = [(re.sub(r"\s+ввод\s+\d+$", "", x["value"]), x["id"]) for x in fetch_yasno_addr("houses", streetId=sid, query=query)]
+            hits = [f for f in found if norm_house(f[0]) == want] or [f for f in found if loose(f[0]) == loose(house)]
+            if hits:
+                break
+        else:
+            return None
+        groups = []
+        for _, hid in hits[:4]:
+            g = fetch_yasno_addr("group", streetId=sid, houseId=hid)
+            groups.append(f"GPV{int(g['group'])}.{int(g['subgroup'])}")
+        exact = norm_house(hits[0][0]) == want
+        return hits[0][0] if exact else house, list(dict.fromkeys(groups))
+    except Exception as e:
+        log(f"Yasno: адресу не перевірено ({type(e).__name__})")
+        return None

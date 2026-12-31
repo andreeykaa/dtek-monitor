@@ -103,10 +103,10 @@ class CheckerTest(unittest.TestCase):
                     "banner": self.banner}
 
         self.patches = {"D1": d1.D1, "tg_send": telegram.tg_send, "fetch_site": dtek_site.fetch_site,
-                        "datetime": config.datetime, "log": config.log, "fetch": channel.fetch, "fetch_yasno": yasno.fetch_yasno}
+                        "datetime": config.datetime, "log": config.log, "fetch": channel.fetch, "fetch_yasno": yasno.fetch_yasno, "fetch_yasno_addr": yasno.fetch_yasno_addr}
         for name, fake in (("D1", FakeD1), ("tg_send", fake_send), ("fetch_site", fake_site),
                            ("datetime", FrozenDT), ("log", lambda m: None), ("fetch", lambda url: ""),
-                           ("fetch_yasno", dict)):
+                           ("fetch_yasno", dict), ("fetch_yasno_addr", lambda path, **q: [])):
             patch(name, fake)
         self.patches["LIMITER"] = telegram.LIMITER
         patch("LIMITER", telegram.RateLimiter(100_000))  # у тестах без ліміту Telegram
@@ -1028,6 +1028,46 @@ class NoScheduleTest(unittest.TestCase):
         for bad in (ok[:1], [{**ok[0], "type": "Щось"}, ok[1]], [{**ok[0], "end": 45}, ok[1]], [ok[0], {**ok[1], "start": 90}]):
             with self.assertRaises(ValueError):
                 yasno.slots_to_hours(bad)
+
+    def test_yasno_address(self):
+        """Нова адреса, поки сайт не пускає: одна лінія — підтверджуємо, дві — чекаємо, сусідам не віримо."""
+        homes = {"9А": 5, "17А": 6, "7 ввод 1": 1, "7 ввод 2": 33, "30": 2}
+
+        def api(path, **q):
+            if path == "streets":
+                return [{"id": 1, "value": "пров. Зразківський"}, {"id": 2, "value": "просп. Зразківський"}]
+            self.assertEqual(q["streetId"], 2)
+            if path == "houses":
+                return [{"id": i, "value": h} for i, h in enumerate(homes) if q["query"] in h][:20]
+            return {"group": list(homes.values())[q["houseId"]], "subgroup": 1}
+        patch("fetch_yasno_addr", api)
+        get = lambda h, s="просп. Зразківський": yasno.yasno_house(s, h)
+        self.assertEqual(get("9-а"), ("9А", ["GPV5.1"]))
+        self.assertEqual(get("17/а"), ("17/а", ["GPV6.1"]))   # написання ДТЕК
+        self.assertEqual(get("7"), ("7", ["GPV1.1", "GPV33.1"]))
+        self.assertEqual((get("99"), get("30", "вул. Інша")), (None, None))
+        logs = []
+        patch("log", logs.append)
+        patch("fetch_yasno_addr", lambda path, **q: 1 / 0)
+        self.assertIsNone(get("30"))
+        self.assertEqual(logs, ["Yasno: адресу не перевірено (ZeroDivisionError)"])
+        patch("log", lambda m: None)
+        patch("fetch_yasno_addr", api)
+
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+        self.add(1)                                          # сусід у будинку 7 із групою 33
+        self.run_at(9, 0)
+        patch("fetch_site", refuse)
+        self.add(2, state="pending", house="9а")
+        self.add(3, state="pending", house="7")
+        self.add(4, state="pending", house="99")
+        self.run_gone(DAY + timedelta(hours=9, minutes=10), check.BLOCK_GONE)
+        self.assertEqual((self.row(2)["state"], self.row(2)["house"], self.row(2)["grp"]), ("active", "9А", "GPV5.1"))
+        self.assertIn("Адресу підтверджено", self.texts(2)[0])
+        for cid in (3, 4):
+            self.assertEqual(self.row(cid)["state"], "pending")
+            self.assertIn("перевірка адреси затримується", self.texts(cid)[0])
 
     def test_yasno_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):
