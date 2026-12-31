@@ -1,10 +1,12 @@
 """Будинок із двома лініями (двома групами): людина сама вибирає свою (worker/src/line.js), бот не вгадує й не змінює.
 
-meta line:<chat> = {addr: "вулиця|будинок", house, groups: [...], grp} — grp з'являється, коли людина вибрала."""
+meta line:<chat> = {addr: "вулиця|будинок", house, groups: [...], grp, unsure}: grp — людина вибрала, unsure — «Не знаю»,
+ні того, ні того — ще не відповіла."""
 
 import html
 import json
 
+from address import norm_house
 from schedule import describe, group_name, today_tomorrow
 
 
@@ -24,6 +26,22 @@ def line_for(lines, u):
     """Запис людини, якщо він про її теперішню адресу."""
     x = lines.get(str(u["chat_id"]))
     return x if x and x["addr"] == f"{u['street']}|{u['house']}" else None
+
+
+def line_group(line, fixes, street):
+    """Група за відповіддю людини: вибрана; «Не знаю» — закріплена адміном, а без неї перша; не відповіла — None."""
+    if line.get("grp"):
+        return line["grp"]
+    return (fixes.get(f"{street}|{line['house']}") or line["groups"][0]) if line.get("unsure") else None
+
+
+def groups_nearby(lines, u):
+    """Дві групи будинку, відомі із запитання комусь із сусідів: (будинок, [групи]) або None."""
+    for x in lines.values():
+        street, house = x["addr"].split("|", 1)
+        if street == u["street"] and norm_house(u["house"]) in (norm_house(house), norm_house(x["house"])):
+            return x["house"], x["groups"]
+    return None
 
 
 def save_lines(db, new: dict):

@@ -30,7 +30,7 @@ export async function askAddress(env, chatId, purpose, extra, title) {
 }
 
 // meta group_fix: {"вулиця|будинок": "GPV33.1" | null}. null — закріплення знято, перевірка поверне групу з сайту
-async function getGroupFixes(env) {
+export async function getGroupFixes(env) {
   try {
     return JSON.parse((await getMeta(env, "group_fix")) || "{}") || {};
   } catch {

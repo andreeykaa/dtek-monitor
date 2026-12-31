@@ -35,7 +35,7 @@ from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
 from svitlo import worker_report, SVITLO_MUTE_KB, svitlo_target, svitlo_fact
 from emergency import state_from_db, broadcast_text, schedule_note, site_back_watch
-from line import lines_of, line_for, save_lines, forget_lines, ask_line
+from line import lines_of, line_for, line_group, groups_nearby, save_lines, forget_lines, ask_line
 from group_fix import group_fixes, group_fix_after
 from pin import pin_eligible, pin_all
 
@@ -136,21 +136,26 @@ def yasno_groups(u, seen, now):
     return found
 
 
-def house_without_block(u, resp, users, fixes, seen, now):
-    """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше група, закріплена адміном (/group_fix),
-    з Yasno або від сусідів із того самого будинку. У будинку дві лінії — груп дві, вибере людина.
+def house_without_block(u, resp, users, fixes, seen, now, lines):
+    """Блоку на сайті немає: відповідь пошуку, якщо вона повна, інакше Yasno, запитання сусідові про дві лінії,
+    група, закріплена адміном (/group_fix), або група сусіда з того самого будинку. Дві лінії — груп дві, вибере людина.
     None — дізнатися нема звідки, адреса чекає далі."""
     houses = (resp or {}).get("data") or {}
     key = find_house(houses, u["house"]) if houses else None
     if houses and (key is None or houses[key].get("sub_type_reason")):
         return resp
     fixed = {k.split("|", 1)[1]: {"sub_type_reason": [g]} for k, g in fixes.items() if g and k.split("|", 1)[0] == u["street"]}
-    if find_house(fixed, u["house"]):
-        return {"data": fixed}
-    if not re.search(r"\d", u["house"]):  # замість номера — не номер: чекати нема чого, просимо ввести ще раз
+    is_fixed = find_house(fixed, u["house"])
+    if not is_fixed and not re.search(r"\d", u["house"]):  # замість номера — не номер: чекати нема чого, просимо ввести ще раз
         some = yasno_houses(u["street"])
         return {"data": {h: {} for h in some}} if some else None
     house, groups = yasno_groups(u, seen, now) or (None, [])
+    if not groups:
+        house, groups = groups_nearby(lines, u) or (None, [])
+    if len(groups) > 1:
+        return {"data": {house: {"sub_type_reason": groups}}}
+    if is_fixed:
+        return {"data": fixed}
     if groups:
         return {"data": {house: {"sub_type_reason": groups}}}
     near = {x["house"]: {"sub_type_reason": [x["grp"]]} for x in users
@@ -409,15 +414,13 @@ def main() -> int:
         line = line_for(lines, u)
 
         if u["state"] == "pending":
-            own = None
             if line:
-                own = line.get("grp")
-                grp = own or fixes.get(f"{street}|{line['house']}")
+                grp = line_group(line, fixes, street)
                 if not grp:
                     continue  # чекаємо, поки людина вибере лінію кнопкою
                 resp = {"data": {line["house"]: {"sub_type_reason": [grp]}}}
             elif gone:
-                resp = house_without_block(u, resp, users, fixes, seen, now)
+                resp = house_without_block(u, resp, users, fixes, seen, now, lines)
             if resp is None:  # помилка запиту — спробуємо наступного разу
                 if refused:
                     waiting.append(u)
@@ -425,14 +428,14 @@ def main() -> int:
             homes = resp.get("data") or {}
             key = find_house(homes, house) if homes else None
             groups = list(dict.fromkeys(homes[key].get("sub_type_reason") or [])) if key else []
-            if len(groups) > 1 and not fixes.get(f"{street}|{key}"):
+            if len(groups) > 1:  # питаємо завжди: закріплена група може бути не для цієї лінії
                 outbox[cid] = [ask_line(street, key, groups, days_of, emergency)]
                 lines_new[cid] = {"addr": f"{street}|{house}", "house": key, "groups": groups}
                 asked.add(cid)
                 continue
-            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, {} if own else fixes, kbs[cid], sv_target, note, refused)
+            new, outbox[cid], days, met_svitlo = confirm_address(u, resp, days_of, update, {} if line else fixes, kbs[cid], sv_target, note, refused)
             upd(u, **new)
-            if own:  # адреса тепер із номером, як у списку будинків
+            if line:  # адреса тепер із номером, як у списку будинків
                 lines_new[cid] = {**line, "addr": f"{street}|{new['house']}"}
             if new["state"] == "active":
                 log(f"{anon(cid)}: адресу підтверджено ({group_name(new['grp']) or 'без групи'})")
@@ -460,8 +463,8 @@ def main() -> int:
             if site_grp:
                 fix_site[f"{street}|{house}"] = site_grp
             grp = fixes[f"{street}|{house}"]
-        if line and line.get("grp"):  # лінію вибрала сама людина: ні сайт, ні /group_fix її не змінюють
-            grp = line["grp"]
+        if line:  # лінію вибрала сама людина: ні сайт, ні /group_fix її не змінюють
+            grp = line_group(line, fixes, street) or grp
         if not grp:
             continue
 

@@ -1815,7 +1815,13 @@ describe("будинок із двома лініями", () => {
     line();
     await tap(7, "ln:?");
     assert.equal(last().text, "Поки візьму групу 1. Якщо світло вимикатимуть не за графіком, змініть групу через /address.");
-    assert.equal(saved().grp, "GPV1.1");
+    assert.deepEqual([saved().grp, saved().unsure], [undefined, true]);
+    await tap(7, "ln:GPV33.1"); // уже відповіла
+    assert.equal(saved().grp, undefined);
+    line();
+    db.prepare("INSERT INTO meta (key, value) VALUES ('group_fix', ?)").run(JSON.stringify({ "вул. Хрещатик|7": "GPV33.1" }));
+    await tap(7, "ln:?");
+    assert.match(last().text, /^Поки візьму групу 33\./);
     line();
     ghStatus = 500;
     await tap(7, "ln:GPV1.1");

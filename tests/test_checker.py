@@ -1104,7 +1104,12 @@ class NoScheduleTest(unittest.TestCase):
 
         meta = lambda c: json.loads((self.con.execute("SELECT value FROM meta WHERE key = ?", (f"line:{c}",)).fetchone() or ["null"])[0])
         def choose(c, g):
-            self.con.execute("UPDATE meta SET value = ? WHERE key = ?", (json.dumps({**meta(c), "grp": g}), f"line:{c}"))
+            answer = {"grp": g} if g else {"unsure": True}
+            self.con.execute("UPDATE meta SET value = ? WHERE key = ?", (json.dumps({**meta(c), **answer}), f"line:{c}"))
+        def fix(g):
+            self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('group_fix', ?)",
+                             (json.dumps({"просп. Зразківський|7": g}, ensure_ascii=False),))
+            self.con.execute("DELETE FROM meta WHERE key LIKE 'street:%'")
         self.houses["7"] = {"sub_type_reason": ["GPV33.1", "GPV1.1"]}
         self.add(2, state="pending", house="7")
         self.add(3, state="pending", house="7")
@@ -1116,12 +1121,29 @@ class NoScheduleTest(unittest.TestCase):
         self.run_at(9, 20)
         self.assertEqual((self.row(2)["state"], self.row(2)["grp"], self.row(3)["state"]), ("active", "GPV1.1", "pending"))
         self.assertIn("Адресу підтверджено", self.texts(2)[0])
-        self.con.execute("INSERT INTO meta (key, value) VALUES ('group_fix', ?)",
-                         (json.dumps({"просп. Зразківський|7": "GPV33.1"}, ensure_ascii=False),))
-        self.con.execute("DELETE FROM meta WHERE key LIKE 'street:%'")
+        fix("GPV1.1")
+        self.add(4, state="pending", house="7")
+        self.texts(3)
         self.run_at(9, 30)
-        self.assertEqual((self.row(2)["grp"], self.texts(2)), ("GPV1.1", []))
-        self.assertEqual((self.row(3)["state"], self.row(3)["grp"]), ("active", "GPV33.1"))   # не вибрала — групу дав адмін
+        self.assertIn("дві лінії", self.texts(4)[0])         # закріплено — все одно питаємо
+        self.assertEqual((self.row(3)["state"], self.texts(3)), ("pending", []))   # не відповіла — чекаємо
+        choose(3, None)
+        choose(4, "GPV33.1")
+        self.run_at(9, 40)
+        self.assertEqual([self.row(c)["grp"] for c in (2, 3, 4)], ["GPV1.1", "GPV1.1", "GPV33.1"])   # «Не знаю» — закріплена
+        fix("GPV33.1")
+        self.run_at(9, 50)
+        self.assertEqual([self.row(c)["grp"] for c in (2, 3, 4)], ["GPV1.1", "GPV33.1", "GPV33.1"])
+        self.assertEqual((self.texts(2), len(self.texts(3))), ([], 1))
+        self.assertIn("Змінилась група (1 → 33)", self.texts(3)[0])
+        # сайт не пускає, Yasno не відповідає: групу сусіда не копіюємо, а питаємо
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+        patch("fetch_site", refuse)
+        patch("fetch_yasno_addr", lambda path, **q: 1 / 0)
+        self.add(5, state="pending", house="7")
+        self.run_gone(DAY + timedelta(hours=10), check.BLOCK_GONE)
+        self.assertEqual((self.row(5)["state"], meta(5)["groups"]), ("pending", ["GPV33.1", "GPV1.1"]))
 
     def test_yasno_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):
