@@ -22,14 +22,14 @@ import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from config import KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, TRY_SITE, QUIET_UNTIL, log, anon
+from config import ADMIN_ID, KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, TRY_SITE, QUIET_UNTIL, log, anon
 from d1 import D1, ensure_writable
-from telegram import main_keyboard, send_all
+from telegram import main_keyboard, send_all, tg_send
 from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from channel import read_channel
 from yasno import read_yasno, yasno_house, yasno_houses
-from address import find_house, similar_houses, sync_streets
+from address import find_house, norm_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
 from broadcast import broadcast_targets, broadcast_done, broadcast_only
@@ -125,9 +125,13 @@ def yasno_seen(raw, now) -> dict:
         return {}
 
 
+def addr_key(u) -> str:
+    return hashlib.sha256(f"{u['street']}|{u['house']}".encode()).hexdigest()[:16]
+
+
 def yasno_groups(u, seen, now):
     """-> (будинок, [групи]); груп немає — не знайдено; None — Yasno не відповідає."""
-    key = hashlib.sha256(f"{u['street']}|{u['house']}".encode()).hexdigest()[:16]
+    key = addr_key(u)
     if key in seen:
         return seen[key][2] if len(seen[key]) > 2 else u["house"], seen[key][1]
     found = yasno_house(u["street"], u["house"])
@@ -261,12 +265,38 @@ def wait_text(u) -> str:
             "Адресу збережено, я напишу, щойно буде результат.")
 
 
-def not_told(db, waiting) -> dict:
-    """Нові адреси, які не перевірити, бо сайт не пускає: кому про це ще не писали (meta wait_told:<chat> = адреса)."""
+def not_found_text(u) -> str:
+    """Вулиця в Yasno є, а будинку немає: можливо, помилка в номері. Вулиці теж немає — звичайне «затримується»."""
+    number = re.match(r"\d*", norm_house(u["house"]))[0]
+    near = [h for h in (yasno_houses(u["street"], number) if number else []) if re.match(rf"{number}(\D|$)", h)]
+    some = near or yasno_houses(u["street"])
+    if not some:
+        return wait_text(u)
+    return (f"🤔 Поки не знайшов будинок <b>{html.escape(u['house'])}</b> на {html.escape(u['street'])}.\n"
+            f"{'Схожі' if near else 'Є, наприклад'}: {html.escape(', '.join(some[:15]))}\n\n"
+            "Якщо серед них є ваш, введіть його номер через /address. "
+            "Якщо ні, нічого не робіть: я перевірю адресу пізніше й напишу.")
+
+
+def not_told(db, waiting, seen) -> dict:
+    """Нові адреси, які не перевірити, бо сайт не пускає: кому про це ще не писали.
+    meta wait_told:<chat> = «вулиця|будинок», а якщо Yasno відповіло, що такого будинку немає, — ще «|?» у кінці.
+    -> {chat_id: (користувач, позначка)}"""
     if not waiting:
         return {}
     told = {r["key"][10:]: r["value"] for r in db.q("SELECT key, value FROM meta WHERE key LIKE 'wait_told:%'")}
-    return {u["chat_id"]: u for u in waiting if told.get(str(u["chat_id"])) != f"{u['street']}|{u['house']}"}
+    out = {}
+    for u in waiting:
+        addr, old = f"{u['street']}|{u['house']}", told.get(str(u["chat_id"]))
+        mark = addr + "|?" if addr_key(u) in seen else addr
+        if old != mark and old != addr + "|?":
+            out[u["chat_id"]] = (u, mark)
+    return out
+
+
+def tell_admin_waiting(u):
+    tg_send(ADMIN_ID, f"⏳ Нова адреса чекає: <b>{html.escape(u['street'])}, {html.escape(u['house'])}</b>. "
+                      "У Yasno її немає. Закріпити групу: /group_fix")
 
 
 def confirm_address(u, resp, days_of, update, fixes, kb, sv_target, note=None, refused=False):
@@ -508,8 +538,8 @@ def main() -> int:
             if last != (u["warned"] or ""):
                 upd(u, warned=last)
 
-    waiting = not_told(db, waiting)
-    outbox.update({cid: [(wait_text(u), None)] for cid, u in waiting.items()})
+    waiting = not_told(db, waiting, seen)
+    outbox.update({cid: [(not_found_text(u) if mark.endswith("|?") else wait_text(u), None)] for cid, (u, mark) in waiting.items()})
 
     # ---------- повідомлення адміна всім активним (/broadcast)
     broadcast = json.loads(bc_raw) if bc_raw else None
@@ -540,12 +570,15 @@ def main() -> int:
     save_lines(db, {c: v for c, v in lines_new.items() if results.get(c) == "ok"})
     if asked:
         log(f"Будинки з двома лініями: попросили вибрати групу {len(asked)}")
-    told = [{"k": f"wait_told:{c}", "v": f"{u['street']}|{u['house']}"} for c, u in waiting.items() if results.get(c) == "ok"]
+    told = [{"k": f"wait_told:{c}", "v": mark} for c, (_, mark) in waiting.items() if results.get(c) == "ok"]
     if told:
         db.q("INSERT INTO meta (key, value) SELECT json_extract(j.value, '$.k'), json_extract(j.value, '$.v') "
              "FROM json_each(?) j WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value",
              json.dumps(told, ensure_ascii=False))
         log(f"Нові адреси чекають на сайт: написали про це {len(told)}")
+        for c, (u, mark) in waiting.items():
+            if ADMIN_ID and mark.endswith("|?") and results.get(c) == "ok":
+                tell_admin_waiting(u)
     try:
         if on_site:
             group_fix_after(db, fixes, fix_site, houses_by_street)

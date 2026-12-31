@@ -112,11 +112,11 @@ def yasno_house(street, house):
         return None
 
 
-def yasno_houses(street) -> list:
-    """Кілька перших будинків вулиці — для підказки «Є, наприклад: …». Не вийшло — []."""
+def yasno_houses(street, query="") -> list:
+    """Будинки вулиці (до 20), у номері яких є query, — для підказки. Не вийшло — []."""
     try:
         sid = next(s["id"] for s in fetch_yasno_addr("streets", query=street) if same_street(s["value"]) == same_street(street))
-        return list(dict.fromkeys(re.sub(r"\s+ввод\s+\d+$", "", x["value"]) for x in fetch_yasno_addr("houses", streetId=sid, query="")))
+        return list(dict.fromkeys(re.sub(r"\s+ввод\s+\d+$", "", x["value"]) for x in fetch_yasno_addr("houses", streetId=sid, query=query)))
     except Exception as e:
         log(f"Yasno: список будинків не прочитано ({type(e).__name__})")
         return []

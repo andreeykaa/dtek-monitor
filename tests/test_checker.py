@@ -1056,6 +1056,9 @@ class NoScheduleTest(unittest.TestCase):
 
         def refuse(streets, pending=(), known_empty=False):
             raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+        admin = config.ADMIN_ID
+        patch("ADMIN_ID", "42")
+        self.addCleanup(patch, "ADMIN_ID", admin)
         self.add(1)                                          # сусід у будинку 7 із групою 33
         self.run_at(9, 0)
         patch("fetch_site", refuse)
@@ -1068,14 +1071,17 @@ class NoScheduleTest(unittest.TestCase):
         self.assertIn("Адресу підтверджено", self.texts(2)[0])
         self.assertEqual((self.row(3)["state"], self.row(4)["state"]), ("pending", "pending"))
         self.assertIn("У цьому будинку дві лінії", self.texts(3)[0])
-        self.assertIn("перевірка адреси затримується", self.texts(4)[0])
+        self.assertEqual(plain(self.texts(4)[0]), "🤔 Поки не знайшов будинок 99 на просп. Зразківський.\nЄ, наприклад: 9А, 17А, 7, 30\n\n"
+                         "Якщо серед них є ваш, введіть його номер через /address. Якщо ні, нічого не робіть: я перевірю адресу пізніше й напишу.")
+        self.assertEqual([plain(t) for t in self.texts("42")],
+                         ["⏳ Нова адреса чекає: просп. Зразківський, 99. У Yasno її немає. Закріпити групу: /group_fix"])
         self.assertEqual(self.row(5)["state"], "awaiting_house")
         self.assertIn("Є, наприклад: 9А, 17А, 7, 30", self.texts(5)[0])
         # ті, що чекають, — вдруге питаємо Yasno лише за 3 год
         calls = []
         patch("fetch_yasno_addr", lambda path, **q: calls.append(path) or api(path, **q))
         self.run_gone(DAY + timedelta(hours=9, minutes=20), check.BLOCK_GONE)
-        self.assertEqual(calls, [])
+        self.assertEqual((calls, self.texts(4), self.texts("42")), ([], [], []))   # і пишемо лише раз
         homes["99"] = 8
         self.run_gone(DAY + timedelta(hours=12, minutes=20), check.BLOCK_GONE)
         self.assertEqual((self.row(4)["state"], self.row(4)["grp"], self.row(3)["state"]), ("active", "GPV8.1", "pending"))
@@ -1083,8 +1089,12 @@ class NoScheduleTest(unittest.TestCase):
         self.add(6, state="pending", house="30")
         patch("fetch_yasno_addr", lambda path, **q: 1 / 0)
         self.run_gone(DAY + timedelta(hours=12, minutes=30), check.BLOCK_GONE)
+        self.assertIn("перевірка адреси затримується", self.texts(6)[0])
+        self.assertEqual(self.texts("42"), [])
+        self.add(7, state="pending", house="17-б")
         patch("fetch_yasno_addr", api)
         self.run_gone(DAY + timedelta(hours=12, minutes=40), check.BLOCK_GONE)
+        self.assertIn("Схожі: 17А\n", self.texts(7)[0])
         self.assertEqual(self.row(6)["grp"], "GPV2.1")
 
     def test_two_lines_choice(self):
