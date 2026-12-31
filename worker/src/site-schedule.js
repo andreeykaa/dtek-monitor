@@ -79,6 +79,7 @@ async function compare(env, s) {
   const known = results.map((r) => [r.grp, JSON.parse(r.last_days || "{}")]);
   const today = kyivNow().date;
   const lines = [];
+  let differs = false; // чи відрізняється хоч щось від графіка, який уже є в людей
   for (const d of [today, nextDate(today)]) {
     if (!s.days[d]) continue;
     const label = `${d.slice(8)}.${d.slice(5, 7)}`;
@@ -86,6 +87,7 @@ async function compare(env, s) {
       lines.push(`• ${label} – новий графік`);
       continue;
     }
+    differs ||= known.some(([g, days]) => days[d] && s.days[d][g] && halvesOf(days[d]) !== halvesOf(s.days[d][g]));
     const changed = new Set(
       known
         .filter(([g, days]) => s.days[d][g] && (days[d] ? !older && halvesOf(days[d]) !== halvesOf(s.days[d][g]) : true))
@@ -93,7 +95,7 @@ async function compare(env, s) {
     ).size;
     if (changed) lines.push(`• ${label} – зміни для ${changed} ${groupsWord(changed)}`);
   }
-  return { seen, older: older || !(s.days[today] || s.days[nextDate(today)]), lines };
+  return { seen, older: (older && differs) || !(s.days[today] || s.days[nextDate(today)]), lines };
 }
 
 export async function onSiteSchedule(env, chatId, text) {

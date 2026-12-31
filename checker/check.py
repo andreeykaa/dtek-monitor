@@ -27,6 +27,7 @@ from telegram import main_keyboard, send_all
 from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from channel import read_channel
+from yasno import read_yasno
 from address import find_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
@@ -169,28 +170,29 @@ def update_time(text) -> datetime:
 
 
 def backup_schedules(db, users, now):
-    """Сайт не пускає: графік із каналу або доданий вручну — що новіше для кожного дня.
-    Старіший за графік, який люди вже мають (із сайту чи каналу), його не замінює — лише доповнює дні й групи,
+    """Сайт не пускає: графік із Yasno, з каналу або від адміна — що новіше для кожного дня.
+    Старіший за графік, який люди вже мають, його не замінює — лише доповнює дні й групи,
     яких у людей немає. -> ({група: {дата: години}}, час під графіком) або (None, None)."""
-    manual, channel = newest(manual_days(), pasted_days(db)), read_channel(db, now)
-    best = newest(manual, channel)
+    manual, other = newest(manual_days(), pasted_days(db)), {"з Yasno": read_yasno(), "із каналу": read_channel(db, now)}
+    best = newest(*other.values(), manual)
     if not best:
         return None, None
     for d, (at, _) in sorted(best.items()):
-        log(f"Графік на {d}: {'із каналу' if channel.get(d, (None,))[0] == at else 'доданий вручну'}, {at:%d.%m %H:%M}")
+        name = next((n for n, s in other.items() if s.get(d, (None,))[0] == at), "доданий вручну")
+        log(f"Графік на {d}: {name}, {at:%d.%m %H:%M}")
     seen = max((t for t in (last_update([u]) for u in users) if t), key=update_time, default=None)
     seen_at = update_time(seen) if seen else datetime.min
     out = known_schedules(users)
     for d, (at, groups) in best.items():
         for g, hours in groups.items():
             days = out.setdefault(g, {})
-            if at >= seen_at or d not in days:
+            if at.replace(second=0) >= seen_at or d not in days:  # під графіком — час без секунд
                 days[d] = hours
-    at = max(at for at, _ in best.values())
+    at = max(at for at, _ in best.values()).replace(second=0)
     if at <= seen_at:  # той самий час — лишаємо підпис, який люди вже бачать
         return out, seen
-    from_channel = any(channel.get(d, (None,))[0] == at for d in best)
-    return out, (PostTime if from_channel else str)(f"{at:%d.%m.%Y %H:%M}")
+    not_site = any(s.get(d, (None,))[0] == best[d][0] and best[d][0].replace(second=0) == at for s in other.values() for d in best)
+    return out, (PostTime if not_site else str)(f"{at:%d.%m.%Y %H:%M}")
 
 
 def last_update(users) -> str:

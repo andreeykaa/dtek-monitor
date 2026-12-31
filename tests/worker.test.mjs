@@ -1843,6 +1843,8 @@ describe("графік, скопійований закладкою", () => {
     people(u);
     await msg(ADMIN, text(u, day(TODAY, "0-2")));
     assert.equal(last().text, "Цей графік у людей уже є.");
+    await msg(ADMIN, text(upd(64), day(TODAY, "0-2"))); // у людей — той самий, але з Yasno (час на кілька хвилин пізніший)
+    assert.equal(last().text, "Цей графік у людей уже є.");
     await msg(ADMIN, text(upd(90), day(TODAY, "0-5")));
     assert.equal(
       last().text,

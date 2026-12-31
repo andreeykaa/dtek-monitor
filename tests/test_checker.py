@@ -19,9 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
-import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn  # noqa: E401,E402
+import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn, yasno  # noqa: E401,E402
 
-MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn)
+MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, pin, schedule, svitlo, telegram, warn, yasno)
 
 
 def patch(name, value):
@@ -103,9 +103,10 @@ class CheckerTest(unittest.TestCase):
                     "banner": self.banner}
 
         self.patches = {"D1": d1.D1, "tg_send": telegram.tg_send, "fetch_site": dtek_site.fetch_site,
-                        "datetime": config.datetime, "log": config.log, "fetch": channel.fetch}
+                        "datetime": config.datetime, "log": config.log, "fetch": channel.fetch, "fetch_yasno": yasno.fetch_yasno}
         for name, fake in (("D1", FakeD1), ("tg_send", fake_send), ("fetch_site", fake_site),
-                           ("datetime", FrozenDT), ("log", lambda m: None), ("fetch", lambda url: "")):
+                           ("datetime", FrozenDT), ("log", lambda m: None), ("fetch", lambda url: ""),
+                           ("fetch_yasno", dict)):
             patch(name, fake)
         self.patches["LIMITER"] = telegram.LIMITER
         patch("LIMITER", telegram.RateLimiter(100_000))  # у тестах без ліміту Telegram
@@ -989,6 +990,78 @@ class NoScheduleTest(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key = 'site_gone'").fetchone()[0], 1)
         at(50)
         self.assertEqual(self.texts(1), [])                  # лише раз
+
+    @staticmethod
+    def yasno_data(update, today, tomorrow=None, drop=()):
+        """Відповідь Yasno: today, tomorrow — (стан, [(від, до) без світла, хвилини]) для групи 33, решта — зі світлом."""
+        def part(day, state):
+            status, off = state or ("WaitingForSchedule", [])
+            slots, at = [], 0
+            for a, b in off:
+                slots += [{"start": at, "end": a, "type": "NotPlanned"}] * (a > at) + [{"start": a, "end": b, "type": "Definite"}]
+                at = b
+            slots += [{"start": at, "end": 1440, "type": "NotPlanned"}] * (at < 1440)
+            return {"date": day.isoformat(), "status": status, "slots": slots if status == "ScheduleApplies" else []}
+        light = lambda st: st and (st[0], [])
+        return {f"{g}.1": {"today": part(DAY, today if g == 33 else light(today)), "updatedOn": update,
+                           "tomorrow": part(DAY + timedelta(days=1), tomorrow if g == 33 else light(tomorrow))}
+                for g in range(1, 61) if g not in drop}
+
+    def test_yasno_parse(self):
+        FrozenDT.NOW = DAY + timedelta(hours=9)
+        d0, d1 = DAY.date().isoformat(), (DAY + timedelta(days=1)).date().isoformat()
+        on = lambda *off: ("ScheduleApplies", list(off))
+        up = "2026-11-17T06:00:02+00:00"
+        out = yasno.parse_yasno(self.yasno_data(up, on((120, 540), (690, 1170), (1380, 1440)), ("NoOutages", [])))
+        self.assertEqual(out[d0][0].strftime("%d.%m %H:%M"), "17.11 08:00")   # київський час
+        self.assertEqual(out[d0][1]["GPV33.1"], channel.hours_of("02:00-09:00, 11:30-19:30, 23:00-24:00"))
+        self.assertEqual((len(out[d0][1]), out[d1][1]["GPV33.1"]), (60, ["yes"] * 24))
+        self.assertEqual(set(yasno.parse_yasno(self.yasno_data(up, on((0, 60))))), {d0})   # на завтра ще чекають
+        self.assertEqual(yasno.parse_yasno(self.yasno_data(up, ("EmergencyShutdowns", []))), {})
+        part = self.yasno_data(up, on((0, 60)))
+        part["5.1"]["today"]["status"] = "WaitingForSchedule"                 # не всі групи — дня не беремо
+        self.assertEqual(yasno.parse_yasno(part), {})
+        with self.assertRaises(ValueError):
+            yasno.parse_yasno(self.yasno_data(up, on((0, 60)), drop=(7,)))
+        ok = [{"start": 0, "end": 60, "type": "Definite"}, {"start": 60, "end": 1440, "type": "NotPlanned"}]
+        self.assertEqual(yasno.slots_to_hours(ok)[:2], ["no", "yes"])
+        for bad in (ok[:1], [{**ok[0], "type": "Щось"}, ok[1]], [{**ok[0], "end": 45}, ok[1]], [ok[0], {**ok[1], "start": 90}]):
+            with self.assertRaises(ValueError):
+                yasno.slots_to_hours(bad)
+
+    def test_yasno_while_refused(self):
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+
+        def broken():
+            raise OSError("немає зв'язку")
+        old = check.MANUAL_FACT
+        self.addCleanup(lambda: setattr(check, "MANUAL_FACT", old))
+        check.MANUAL_FACT = Path("/nonexistent.json")
+        self.add(1)
+        self.run_at(10, 5)                                   # із сайту: «Оновлено ДТЕК» 10:00
+        before = self.row(1)["last_days"]
+        patch("fetch_site", refuse)
+        run = lambda h, m: self.run_gone(DAY + timedelta(hours=h, minutes=m), check.BLOCK_GONE)
+        give = lambda *a, **k: patch("fetch_yasno", lambda: self.yasno_data(*a, **k))
+        off = ("ScheduleApplies", [(0, 1440)])
+        give("2026-11-17T06:00:02+00:00", off)               # 08:00 — старіший за графік із сайту
+        run(10, 10)
+        self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
+        for bad in (broken, dict, lambda: {"33.1": {}}):     # недоступне чи незрозуміле — лишається відомий графік
+            patch("fetch_yasno", bad)
+            run(10, 20)
+            self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
+        give("2026-11-17T10:00:02+00:00", off)               # 12:00 — новіший
+        run(12, 10)
+        self.assertEqual(len(self.texts(1)), 1)
+        self.assertIn("Змінився графік на сьогодні", self.texts(1)[0])
+        self.assertIn("Оновлено: 17.11.2026 12:00", self.texts(1)[0])
+        run(12, 20)
+        self.assertEqual(self.texts(1), [])                  # лише раз
+        give("2026-11-17T18:00:00+00:00", off, off)
+        run(20, 10)
+        self.assertIn("З'явився графік на завтра", self.texts(1)[0])
 
     def test_pasted_fact_while_refused(self):
         """Графік, який адмін підтвердив у боті (meta manual_fact)."""
