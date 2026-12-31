@@ -40,6 +40,15 @@ class D1:
         return res["result"][0].get("results", [])
 
 
+def save_user_meta(db, prefix, values: dict):
+    """{chat_id: текст} -> meta <prefix>:<chat_id>. Лише тим, хто ще є в базі: людина могла натиснути /delete, поки йшла перевірка."""
+    if values:
+        db.q("INSERT INTO meta (key, value) SELECT j.value->>'k', j.value->>'v' FROM json_each(?) j "
+             "WHERE EXISTS (SELECT 1 FROM users WHERE chat_id = j.value->>'c') "
+             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+             json.dumps([{"k": f"{prefix}:{c}", "v": v, "c": c} for c, v in values.items()], ensure_ascii=False))
+
+
 def ensure_writable(db):
     """Пробний запис перед розсилкою: якщо база не приймає змін, краще не надсилати нічого,
     ніж повторювати те саме щоперевірки."""

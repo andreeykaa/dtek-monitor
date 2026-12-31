@@ -7,6 +7,7 @@ import html
 import json
 
 from address import norm_house
+from d1 import save_user_meta
 from schedule import describe, group_name, today_tomorrow
 
 
@@ -45,11 +46,7 @@ def groups_nearby(lines, u):
 
 
 def save_lines(db, new: dict):
-    if new:
-        rows = [{"k": f"line:{c}", "v": json.dumps(v, ensure_ascii=False)} for c, v in new.items()]
-        db.q("INSERT INTO meta (key, value) SELECT json_extract(j.value, '$.k'), json_extract(j.value, '$.v') "
-             "FROM json_each(?) j WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-             json.dumps(rows, ensure_ascii=False))
+    save_user_meta(db, "line", {c: json.dumps(v, ensure_ascii=False) for c, v in new.items()})
 
 
 def forget_lines(db, chat_ids):

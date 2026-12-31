@@ -115,6 +115,8 @@ export async function onMessage(env, msg, origin) {
 
   if (cmd === "/start") {
     if (user?.street && user?.house && (user.state === "active" || user.state === "stopped")) {
+      // відписалися, не дочекавшись перевірки адреси, — перевіряємо її, інакше графік не надходив би ніколи
+      if (user.state === "stopped" && !user.grp) return submitHouse(env, chatId, user.street, user.house);
       await setUser(env, chatId, { state: "active" });
       return send(
         env,

@@ -2,7 +2,7 @@
 
 import { groupLabel, addrText } from "./ui.js";
 import { esc, send } from "./telegram.js";
-import { setUser, setMeta, getMeta } from "./db.js";
+import { setMeta, setMetaMany, getMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
 
 export const broadcastHtml = (body) => `📢 <b>ДТЕК Монітор</b>\n\n${esc(body)}`;
@@ -175,17 +175,23 @@ export async function onRemind(env, chatId) {
 export async function sendReminders(env, chatId) {
   const { results } = await env.DB.prepare(`SELECT u.chat_id, u.state, u.street ${REMIND_WHO} LIMIT ${REMIND_MAX}`).all();
   let ok = 0;
-  let blocked = 0;
+  const done = [];
+  const gone = [];
   for (const u of results) {
     const res = await send(env, u.chat_id, remindText(u));
     // позначаємо лише доставлені й заблоковані — інші спробуємо наступного разу
-    if (res.ok || res.error_code === 403) await setMeta(env, `remind:${u.chat_id}`, new Date().toISOString());
+    if (res.ok || res.error_code === 403) done.push(u.chat_id);
     if (res.ok) ok++;
-    else if (res.error_code === 403) {
-      blocked++;
-      await setUser(env, u.chat_id, { state: "stopped" });
-    }
+    else if (res.error_code === 403) gone.push(u.chat_id);
   }
+  // записи — по одному запиту на всіх: ліміт D1 — 50 запитів на запуск воркера
+  await setMetaMany(env, "remind", done, new Date().toISOString());
+  if (gone.length) {
+    await env.DB.prepare("UPDATE users SET state = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE chat_id IN (SELECT value FROM json_each(?))")
+      .bind(JSON.stringify(gone))
+      .run();
+  }
+  const blocked = gone.length;
   const failed = results.length - ok - blocked;
   return send(
     env,

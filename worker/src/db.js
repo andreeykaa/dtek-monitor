@@ -22,6 +22,17 @@ export async function setMeta(env, key, value) {
     .run();
 }
 
+// Одна позначка багатьом людям (<prefix>:<chat_id>) одним запитом: ліміт D1 — 50 запитів на запуск воркера
+export async function setMetaMany(env, prefix, ids, value) {
+  if (!ids.length) return;
+  await env.DB.prepare(
+    "INSERT INTO meta (key, value) SELECT ?1 || ':' || j.value, ?2 FROM json_each(?3) j WHERE true " +
+      "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  )
+    .bind(prefix, value, JSON.stringify(ids))
+    .run();
+}
+
 export async function getMeta(env, key) {
   return (await env.DB.prepare("SELECT value FROM meta WHERE key = ?").bind(key).first())?.value ?? null;
 }

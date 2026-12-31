@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from config import ADMIN_ID, KYIV, CF_TOKEN, CF_ACCOUNT, TG_TOKEN, HC_URL, PAUSED, TRY_SITE, QUIET_UNTIL, log, anon
-from d1 import D1, ensure_writable
+from d1 import D1, ensure_writable, save_user_meta
 from telegram import main_keyboard, send_all, tg_send
 from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
@@ -493,7 +493,7 @@ def main() -> int:
             if site_grp:
                 fix_site[f"{street}|{house}"] = site_grp
             grp = fixes[f"{street}|{house}"]
-        if line:  # лінію вибрала сама людина: ні сайт, ні /group_fix її не змінюють
+        if line and not no_schedule:  # лінію вибрала сама людина: ні сайт, ні /group_fix її не змінюють
             grp = line_group(line, fixes, street) or grp
         if not grp:
             continue
@@ -570,11 +570,9 @@ def main() -> int:
     save_lines(db, {c: v for c, v in lines_new.items() if results.get(c) == "ok"})
     if asked:
         log(f"Будинки з двома лініями: попросили вибрати групу {len(asked)}")
-    told = [{"k": f"wait_told:{c}", "v": mark} for c, (_, mark) in waiting.items() if results.get(c) == "ok"]
+    told = {c: mark for c, (_, mark) in waiting.items() if results.get(c) == "ok"}
     if told:
-        db.q("INSERT INTO meta (key, value) SELECT json_extract(j.value, '$.k'), json_extract(j.value, '$.v') "
-             "FROM json_each(?) j WHERE true ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-             json.dumps(told, ensure_ascii=False))
+        save_user_meta(db, "wait_told", told)
         log(f"Нові адреси чекають на сайт: написали про це {len(told)}")
         for c, (u, mark) in waiting.items():
             if ADMIN_ID and mark.endswith("|?") and results.get(c) == "ok":
@@ -593,8 +591,7 @@ def main() -> int:
         log(f"Закріплений графік: помилка {type(e).__name__}: {e}")
     delivered = [c for c in sv_intro_new if results.get(c) == "ok"]
     if delivered:
-        db.q("INSERT INTO meta (key, value) SELECT 'svitlo_intro:' || j.value, '1' FROM json_each(?) j "
-             "WHERE true ON CONFLICT(key) DO UPDATE SET value = '1'", json.dumps(delivered))
+        save_user_meta(db, "svitlo_intro", dict.fromkeys(delivered, "1"))
         log(f"Світлобот: знайомство новим мешканцям — {len(delivered)}")
 
     try:

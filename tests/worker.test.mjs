@@ -2,6 +2,7 @@
 // Запуск: node --test tests/
 // Telegram і GitHub замінено заглушками, база D1 — SQLite у пам'яті (node:sqlite, Node 22+).
 
+import { setMetaMany } from "../worker/src/db.js";
 import { test, describe, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -1783,6 +1784,43 @@ test("замість номера будинку — вулиця: перепи�
   assert.match(plain(last()), /лише номер будинку/);
   assert.equal(user(7).state, "awaiting_house");
   assert.deepEqual(dispatched, []);
+});
+
+describe("повне ревью 31.12", () => {
+  const row = () => ({ ...db.prepare("SELECT state, street, house, grp, last_days, last_text FROM users WHERE chat_id = 7").get() });
+  const add = (state, grp) =>
+    db.prepare("INSERT INTO users (chat_id, state, street, house, grp, last_days, last_text) VALUES (7, ?, 'вул. Хрещатик', '7', ?, '{}', 'старий графік')").run(state, grp);
+
+  test("нова адреса не тягне за собою групу й графік старої", async () => {
+    add("awaiting_house", "GPV5.1");
+    await msg(7, "9");
+    assert.deepEqual(row(), { state: "pending", street: "вул. Хрещатик", house: "9", grp: null, last_days: null, last_text: null });
+  });
+  test("великий будинок: позначки багатьом людям — одним запитом (ліміт D1 — 50 на запуск)", async () => {
+    let n = 0;
+    const e = env();
+    const counted = { ...e, DB: { prepare: (q) => (n++, e.DB.prepare(q)) } };
+    await setMetaMany(counted, "svitlo_intro", Array.from({ length: 90 }, (_, i) => 1000 + i), "1");
+    await setMetaMany(counted, "svitlo_intro", [], "1");
+    assert.equal(n, 1);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM meta WHERE key LIKE 'svitlo_intro:1%' AND value = '1'").get().n, 90);
+  });
+  test("/stop до підтвердження адреси, потім /start — адресу перевіряємо, а не вважаємо підтвердженою", async () => {
+    add("pending", null);
+    await msg(7, "/stop");
+    await msg(7, "/start");
+    assert.equal(row().state, "pending");
+    assert.match(last().text, /Перевіряю адресу/);
+    assert.deepEqual(dispatched, ["address"]);
+  });
+  test("/stop після вибору нової вулиці, потім /start — стара адреса не змішується з новою", async () => {
+    add("awaiting_street", "GPV5.1");
+    db.prepare("INSERT OR IGNORE INTO streets (id, name) VALUES (9001, 'вул. Вигадана')").run();
+    await tap(7, "st:9001");
+    await msg(7, "/stop");
+    await msg(7, "/start");
+    assert.equal(row().state, "awaiting_street");
+  });
 });
 
 describe("будинок із двома лініями", () => {

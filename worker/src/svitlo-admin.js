@@ -2,7 +2,7 @@
 
 import { kbFor, addrText } from "./ui.js";
 import { esc, send, isAdmin } from "./telegram.js";
-import { setMeta, getMeta } from "./db.js";
+import { setMeta, setMetaMany, getMeta } from "./db.js";
 import { hmMin } from "./schedule.js";
 import { channelTitle, svitloIntro } from "./svitlo-text.js";
 import {
@@ -128,7 +128,7 @@ export async function onSourceCallback(env, chatId, data) {
     const rec = await svitloRecipients(env, src);
     const items = rec.map((u) => ({ c: u.chat_id, t: svitloIntro(src, src.targets[0]), k: { reply_markup: SVITLO_MUTE_KB } }));
     // мешканці, які вже отримали знайомство, не отримають знайомство для нових
-    for (const u of rec) await setMeta(env, `svitlo_intro:${u.chat_id}`, "1");
+    await setMetaMany(env, "svitlo_intro", rec.map((u) => u.chat_id), "1");
     await enqueue(env, items);
     const d = await drainQueue(env);
     return send(

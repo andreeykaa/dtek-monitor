@@ -56,7 +56,7 @@ export async function askStreet(env, chatId, intro = "") {
 }
 
 export async function chooseStreet(env, chatId, street) {
-  await setUser(env, chatId, { state: "awaiting_house", street });
+  await setUser(env, chatId, { state: "awaiting_house", street, house: null }); // стара адреса більше не діє
   await send(
     env,
     chatId,
@@ -144,7 +144,8 @@ export async function onHouseText(env, chatId, user, text) {
 }
 
 export async function submitHouse(env, chatId, street, house) {
-  await setUser(env, chatId, { state: "pending", street, house });
+  // група й графік були для старої адреси
+  await setUser(env, chatId, { state: "pending", street, house, grp: null, last_days: null, last_text: null });
   await setMeta(env, `line:${chatId}`, null); // дві лінії в будинку — запитаємо знову: так людина змінює групу
   await setMeta(env, `wait_told:${chatId}`, null); // ввели адресу — якщо сайт не пускає, перевірка напише знову
   const fast = (await allowAddressRun(env, chatId)) && (await triggerCheck(env, "address"));

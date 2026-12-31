@@ -1155,6 +1155,27 @@ class NoScheduleTest(unittest.TestCase):
         self.run_gone(DAY + timedelta(hours=10), check.BLOCK_GONE)
         self.assertEqual((self.row(5)["state"], meta(5)["groups"]), ("pending", ["GPV33.1", "GPV1.1"]))
 
+    def test_review_delete_during_check(self):
+        """/delete, поки йшла перевірка: про людину нічого не записуємо знову."""
+        self.con.execute("DELETE FROM users")
+        line.save_lines(check.D1(), {5: {"addr": "а|1", "house": "1", "groups": ["GPV1.1", "GPV2.1"]}})
+        check.save_user_meta(check.D1(), "wait_told", {5: "а|1"})
+        self.assertEqual(self.con.execute("SELECT count(*) FROM meta WHERE key LIKE '%:5'").fetchone()[0], 0)
+
+    def test_review_unsure_without_schedule(self):
+        """Графіка немає ніде: «Не знаю» і нове закріплення не показують графік старої групи під новою."""
+        self.add(2, house="7")
+        self.run_at(9, 0)
+        before = self.row(2)["grp"]
+        self.texts(2)
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('line:2', ?)", (json.dumps(
+            {"addr": "просп. Зразківський|7", "house": "7", "groups": [before, "GPV1.1"], "unsure": True}, ensure_ascii=False),))
+        self.con.execute("INSERT INTO meta (key, value) VALUES ('group_fix', ?)",
+                         (json.dumps({"просп. Зразківський|7": "GPV1.1"}, ensure_ascii=False),))
+        self.site(empty=True)
+        self.run_gone(DAY + timedelta(hours=10), 0)
+        self.assertEqual((self.row(2)["grp"], self.texts(2)), (before, []))
+
     def test_yasno_while_refused(self):
         def refuse(streets, pending=(), known_empty=False):
             raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
