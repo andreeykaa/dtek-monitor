@@ -65,8 +65,9 @@ export function newsMessage(kind, item, emergency) {
   let rows = null;
   if (kind === "all" && emergency) lines.push("Аварійний режим уже ввімкнено, робити нічого не потрібно.");
   else if (kind === "all") {
-    lines.push(emergencyOnPreview(extreme));
-    rows = onButtons(extreme);
+    const src = item.channel ? { channel: item.channel, id: item.id, at: item.at } : "site";
+    lines.push(emergencyOnPreview(extreme, src));
+    rows = onButtons(extreme, src);
   } else if (kind === "end") {
     lines.push("Вимкнути аварійний режим?");
     rows = offButtons();
@@ -93,8 +94,9 @@ async function propose(env, st, kind, item, now) {
   return true;
 }
 
-// Чи писати «екстрені» в /emergency_on: так, хіба що останній допис за добу про весь Київ їх так не назвав
-export async function extremeNow(now = Date.now()) {
+// Для /emergency_on: останній допис за добу про весь Київ. -> {extreme, src}: чи писати «екстрені» (так, хіба що допис їх
+// так не назвав) і на який допис послатися (null — графіків не скасовували або каналів не прочитано)
+export async function latestNews(now = Date.now()) {
   const lists = await Promise.all(Object.keys(NEWS_CHANNELS).map(readPosts));
   const last = lists
     .flat()
@@ -103,7 +105,8 @@ export async function extremeNow(now = Date.now()) {
     .filter((p) => p.kind === "all" || p.kind === "end")
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .at(-1);
-  return last?.kind !== "all" || calledExtreme(last);
+  if (last?.kind !== "all") return { extreme: true, src: null };
+  return { extreme: calledExtreme(last), src: { channel: last.channel, id: last.id, at: last.at } };
 }
 
 async function onChannel(env, st, channel, now) {

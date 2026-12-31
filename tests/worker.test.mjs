@@ -405,7 +405,7 @@ describe("попередження про світло", () => {
 describe("аварійний режим: /emergency_on, /emergency_off", () => {
   const meta = (k) => JSON.parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value ?? "null");
   const setM = (k, v) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
-  const buttons = () => last().reply_markup.inline_keyboard.map((r) => r[0].callback_data);
+  const buttons = () => last().reply_markup.inline_keyboard.map((r) => r[0].callback_data.split("|")[0]);
 
   test("не адмін нічого не змінить", async () => {
     addActive(1);
@@ -527,7 +527,7 @@ describe("новини про графіки: запитання адміну", 
   const T0 = Date.parse("2026-12-02T07:00:00Z");
   const meta = (k) => JSON.parse(db.prepare("SELECT value FROM meta WHERE key = ?").get(k)?.value ?? "null");
   const setM = (k, v) => db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)").run(k, JSON.stringify(v));
-  const buttons = (m) => m.reply_markup?.inline_keyboard.map((r) => r[0].callback_data);
+  const buttons = (m) => m.reply_markup?.inline_keyboard.map((r) => r[0].callback_data.split("|")[0]);
   const ALL = "‼️Київ: за командою Укренерго запроваджені екстрені відключення<br/><br/>Графіки не діють.";
   const PART = "‼️Деснянський район: зафіксовано відключення світла. Графіки не діють<br/>В інших районах Києва діють стабілізаційні відключення.";
   const END = "💡Київ: повертаємось до графіків. Екстрені відключення скасовані";
@@ -641,6 +641,27 @@ describe("новини про графіки: запитання адміну", 
     assert.deepEqual(await title(), [false, "em:on:all"]);
     pages = { dtek_ua: "", VA_Kyiv: "" };
     assert.deepEqual(await title(), [true, "em:on:all:e"]);
+  });
+  test("джерело в розсилці — той допис, який адмін бачив у перегляді", async () => {
+    const press = () => last().reply_markup.inline_keyboard[0][0].callback_data;
+    add("Ukrenergo", 91, "У столиці діють аварійні відключення електроенергії.", Date.parse("2026-12-02T14:48:00Z"));
+    await tick();
+    assert.match(last().text, /повернуться\.\n\nЗа даними <a href="https:\/\/t\.me\/Ukrenergo\/91">Укренерго<\/a>, 02\.12, 16:48/);
+    const data = press();
+    assert.ok(Buffer.byteLength(data) <= 64);
+    pages.Ukrenergo = "";
+    await tap(ADMIN, data);
+    for (const k of ["html", "html_no_warn"]) assert.match(meta("broadcast")[k], /Ukrenergo\/91">Укренерго<\/a>, 02\.12, 16:48$/);
+    setM("broadcast", null);
+    now = Date.now();
+    pages.dtek_ua = post("dtek_ua", 12, ALL, now - 60_000);
+    await msg(ADMIN, "/emergency_on");
+    assert.match(last().text, /dtek_ua\/12">ДТЕК<\/a>, /);
+    pages.dtek_ua += post("dtek_ua", 13, END, now - 30_000);
+    await msg(ADMIN, "/emergency_on");
+    assert.doesNotMatch(last().text, /За даними/);
+    await tap(ADMIN, press());
+    assert.match(meta("broadcast").html, /повернуться\.$/);
   });
   test("режим уже ввімкнено — підтвердження без кнопок", async () => {
     setM("emergency", { at: "2026-12-02T07:00:00Z" });

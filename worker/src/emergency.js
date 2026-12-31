@@ -5,18 +5,36 @@
 import { send } from "./telegram.js";
 import { getMeta, setMeta } from "./db.js";
 import { triggerCheck } from "./github.js";
-import { kyivTime } from "./schedule.js";
-import { extremeNow } from "./news.js";
+import { kyivNow, kyivTime } from "./schedule.js";
+import { latestNews, NEWS_CHANNELS } from "./news.js";
 
 // extreme — екстрені («аварійні» в Укренерго — те саме), і так за замовчуванням; false — канали пишуть, що графіки не діють, але екстреними не називають; warn — чи ввімкнені в людини попередження за 30 хв
-export const emergencyOnText = (extreme = false, warn = true) =>
+// src — звідки новина: {channel, id, at} (допис), "site" (банер) або null (без рядка «За даними…»)
+export const emergencyOnText = (extreme = false, warn = true, src = null) =>
   `🚨 <b>${extreme ? "У Києві діють екстрені відключення" : "Графіки відключень тимчасово не діють"}</b>\n\n` +
   `${extreme ? "Графіки зараз не діють: світло" : "Світло"} можуть вимкнути або ввімкнути будь-коли. ` +
   (warn ? "Попередження за 30 хв поки не надсилаю. " : "") +
-  "Напишу, щойно графіки повернуться.";
+  "Напишу, щойно графіки повернуться." +
+  sourceLine(src);
+
+function sourceLine(src) {
+  if (!src) return "";
+  if (src === "site") return "\n\nЗа даними сайту ДТЕК";
+  const day = kyivNow(new Date(src.at)).date;
+  const when = (day === kyivNow().date ? "" : `${day.slice(8)}.${day.slice(5, 7)}, `) + kyivTime(src.at);
+  return `\n\nЗа даними <a href="https://t.me/${src.channel}/${src.id}">${NEWS_CHANNELS[src.channel]}</a>, ${when}`;
+}
+// Джерело їде в самій кнопці (до 64 байтів), щоб надіслати саме те, що адмін бачив у перегляді
+const packSource = (src) =>
+  !src ? "" : src === "site" ? "|site" : `|${src.channel}/${src.id}/${Math.floor(Date.parse(src.at) / 60000)}`;
+function unpackSource(s) {
+  if (!s || s === "site") return s || null;
+  const [channel, id, min] = s.split("/");
+  return NEWS_CHANNELS[channel] ? { channel, id, at: new Date(min * 60000).toISOString() } : null;
+}
 // Те, що бачить адмін перед розсилкою
-export const emergencyOnPreview = (extreme) =>
-  `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${emergencyOnText(extreme)}\n\n` +
+export const emergencyOnPreview = (extreme, src) =>
+  `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${emergencyOnText(extreme, true, src)}\n\n` +
   "<i>Рядок про попередження отримають лише ті, у кого вони ввімкнені.</i>";
 export const EMERGENCY_OFF_TEXT = "✅ <b>Графіки знову діють</b>"; // «Зараз за графіком: …» кожному додає перевірка
 export const EMERGENCY_NOW_TEXT =
@@ -27,8 +45,8 @@ export const getEmergency = async (env) => JSON.parse((await getMeta(env, "emerg
 
 const button = (text, data) => [{ text, callback_data: data }];
 const CANCEL = button("Скасувати", "em:no");
-export const onButtons = (extreme = false) => [
-  button("🚨 Увімкнути й надіслати всім", `em:on:all${extreme ? ":e" : ""}`),
+export const onButtons = (extreme = false, src = null) => [
+  button("🚨 Увімкнути й надіслати всім", `em:on:all${extreme ? ":e" : ""}${packSource(src)}`),
   button("🔕 Увімкнути без розсилки", `em:on:quiet${extreme ? ":e" : ""}`),
   CANCEL,
 ];
@@ -47,12 +65,12 @@ export async function markExtreme(env) {
 export async function onEmergencyCmd(env, chatId, on) {
   const cur = await getEmergency(env);
   if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено.");
-  const extreme = on && (await extremeNow()); // як назвали відключення канали
+  const { extreme, src } = on ? await latestNews() : {}; // як назвали відключення канали й де саме
   const preview = on
-    ? emergencyOnPreview(extreme)
+    ? emergencyOnPreview(extreme, src)
     : `<i>Так побачать повідомлення всі активні користувачі:</i>\n\n${EMERGENCY_OFF_TEXT}` +
       "\n\nЗараз за графіком: <i>стан для адреси користувача</i>.";
-  const rows = !on ? offButtons() : cur ? [button("📤 Надіслати всім", `em:on:all${extreme ? ":e" : ""}`), CANCEL] : onButtons(extreme);
+  const rows = !on ? offButtons() : cur ? [button("📤 Надіслати всім", `em:on:all${extreme ? ":e" : ""}${packSource(src)}`), CANCEL] : onButtons(extreme, src);
   const head = on && cur ? `🚨 Аварійний режим уже ввімкнено (з ${kyivTime(cur.at)}).\n\n` : "";
   return send(env, chatId, head + preview, {
     reply_markup: { inline_keyboard: rows },
@@ -61,7 +79,9 @@ export async function onEmergencyCmd(env, chatId, on) {
 
 export async function onEmergencyCallback(env, chatId, data) {
   if (data === "em:no") return send(env, chatId, "Скасовано.");
-  const [, dir, who, extreme] = data.split(":");
+  const [action, packed] = data.split("|");
+  const [, dir, who, extreme] = action.split(":");
+  const src = unpackSource(packed);
   const on = dir === "on";
   const cur = await getEmergency(env);
   if (!on && !cur) return send(env, chatId, "Аварійний режим і так вимкнено."); // повторне натискання старої кнопки
@@ -81,8 +101,8 @@ export async function onEmergencyCallback(env, chatId, data) {
       env,
       "broadcast",
       JSON.stringify({
-        html: on ? emergencyOnText(!!extreme) : EMERGENCY_OFF_TEXT,
-        ...(on && { html_no_warn: emergencyOnText(!!extreme, false) }), // кому який — вирішує перевірка
+        html: on ? emergencyOnText(!!extreme, true, src) : EMERGENCY_OFF_TEXT,
+        ...(on && { html_no_warn: emergencyOnText(!!extreme, false, src) }), // кому який — вирішує перевірка
         to: null, admin: chatId, at: new Date().toISOString(), emergency: true, status: !on,
       })
     );
