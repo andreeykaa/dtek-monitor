@@ -74,12 +74,12 @@ def apply_updates(db, updates: list):
 BLOCK_GONE = 3  # код main(): сайт не пускає або блоку графіка немає не в аварійному режимі — «сторож» має підняти тривогу
 
 
-REFUSED_PAUSE = timedelta(minutes=27)  # сайт не пустив — наступна спроба за 30 хв (перевірки щодесять, із запасом)
+REFUSED_PAUSE = timedelta(minutes=57)  # сайт не пустив — наступна спроба за годину (перевірки щодесять, із запасом)
 
 
 def read_site(db, query, pending_streets, refused_at, known_empty, now):
     """-> (дані сайту, чи сайт не пускає). Не пускає — meta site_refused = час останньої спроби: сайт чіпаємо
-    раз на 30 хв і працюємо з останнім відомим графіком. known_empty (meta site_empty) — минулого разу графіка
+    раз на годину і працюємо з останнім відомим графіком. known_empty (meta site_empty) — минулого разу графіка
     на сайті не було: тоді одне відкриття сторінки замість трьох."""
     nothing = {"fact": {"data": {}, "update": ""}, "gone": True}
     if refused_at and not TRY_SITE and now - datetime.fromisoformat(refused_at) < REFUSED_PAUSE:
@@ -88,7 +88,7 @@ def read_site(db, query, pending_streets, refused_at, known_empty, now):
     try:
         site = fetch_site(query, pending_streets, known_empty)
     except SiteRefused as e:
-        log(f"⚠️ {e} — наступна спроба за 30 хв, працюємо з останнім відомим графіком")
+        log(f"⚠️ {e} — наступна спроба за годину, працюємо з останнім відомим графіком")
         db.q("INSERT INTO meta (key, value) VALUES ('site_refused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
              now.isoformat(timespec="seconds"))
         return nothing, True

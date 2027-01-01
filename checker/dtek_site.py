@@ -70,6 +70,9 @@ async ({streets, pending, allowEmpty, allowGone}) => {
 """
 
 
+REFUSED = (403, 429)
+
+
 class SiteRefused(RuntimeError):
     """Сайт не пустив: відмова (403) або проміжна сторінка від напливу людей, яка так і не змінилася на справжню.
     Обходити її не намагаємося — звертаємося рідше (REFUSED_PAUSE у check.py)."""
@@ -107,7 +110,7 @@ def refusal_details(response) -> str:
 
 
 def is_refusal(info) -> bool:
-    return info["status"] in (403, 429) or (info.get("htmlLen", 10**6) < 5000 and not info.get("text"))
+    return info["status"] in REFUSED or (info.get("htmlLen", 10**6) < 5000 and not info.get("text"))
 
 
 def read_page(page, streets, pending=(), known_empty=False):
@@ -120,6 +123,8 @@ def read_page(page, streets, pending=(), known_empty=False):
         response = loaded = None
         try:
             response = page.goto(URL, wait_until="domcontentloaded", timeout=60000)
+            if response and response.status in REFUSED:  # відмова сама не зміниться: не чекаємо, бо люди чекають на графік
+                raise RuntimeError(f"HTTP {response.status}")
             page.wait_for_function(
                 "() => document.querySelector('meta[name=\"ajaxUrl\"]') || window.DisconSchedule",
                 timeout=45000,

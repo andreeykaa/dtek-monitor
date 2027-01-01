@@ -15,7 +15,7 @@ HC_URL = os.environ.get("HEALTHCHECK_URL", "").strip()
 ADMIN_ID = os.environ.get("ADMIN_CHAT_ID", "").strip()
 
 # PAUSE_SITE=1 (задається в check.yml): сайт ДТЕК не читати, лише розсилати повідомлення адміна (/broadcast)
-TRY_SITE = os.environ.get("TRY_SITE", "").strip() == "1"  # разова спроба сайту, не чекаючи 30 хв після відмови
+TRY_SITE = os.environ.get("TRY_SITE", "").strip() == "1"  # разова спроба сайту, не чекаючи годину після відмови
 PAUSED = os.environ.get("PAUSE_SITE", "").strip() == "1"
 
 

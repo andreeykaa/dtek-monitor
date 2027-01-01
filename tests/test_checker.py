@@ -834,13 +834,14 @@ class NoScheduleTest(unittest.TestCase):
             wait_for_timeout = lambda self, *a: None
 
             def __init__(self, status, **info):
-                self.status, self.info, self.visits = status, info, 0
+                self.status, self.info, self.visits, self.waited = status, info, 0, False
 
             def goto(self, *a, **k):
                 self.visits += 1
                 return type("R", (), {"status": self.status})()
 
             def wait_for_function(self, *a, **k):
+                self.waited = True
                 raise RuntimeError("Timeout 45000ms exceeded.")
 
             def evaluate(self, js):
@@ -849,6 +850,7 @@ class NoScheduleTest(unittest.TestCase):
         for page in (Page(403, htmlLen=805, text=""), Page(200, htmlLen=916, text=""), Page(403, htmlLen=9000, text="Ні")):
             with self.assertRaises(dtek_site.SiteRefused):
                 dtek_site.read_page(page, [])
+            self.assertEqual(page.waited, page.status == 200)   # після 403 на графік не чекаємо
             self.assertEqual(page.visits, 1)
         self.assertTrue(any('"status": 403' in t for t in logs))
         # інше — звичайна помилка після трьох
@@ -914,8 +916,8 @@ class NoScheduleTest(unittest.TestCase):
         def at(**kw):
             self.run_gone(DAY + timedelta(**kw), check.BLOCK_GONE)   # тривога «сторожа» — і в аварійному режимі
             return len(visits)
-        self.assertEqual([at(hours=9, minutes=m, seconds=s) for m, s in ((10, 30), (20, 30), (30, 30), (40, 25), (50, 30))],
-                         [1, 1, 1, 2, 2])                    # раз на 30 хв
+        self.assertEqual([at(hours=8, minutes=m, seconds=s) for m, s in ((40, 30), (50, 30), (90, 30), (100, 25), (110, 30))],
+                         [1, 1, 1, 2, 2])                    # раз на годину
         # графік на сьогодні той самий, а про завтра не кажемо, що його не опублікували
         def changed(t):
             self.assertIn("ще не опубліковано", t)
@@ -945,7 +947,7 @@ class NoScheduleTest(unittest.TestCase):
         # пустив — одразу звичний ритм
         patch("fetch_site", lambda streets, pending=(), known_empty=False: visits.append(1) or full(streets))
         n = len(visits)
-        for i, m in enumerate((40, 50), 1):
+        for i, m in enumerate((70, 80), 1):
             FrozenDT.NOW = DAY + timedelta(days=1, minutes=m)
             self.assertEqual(check.main(), 0)
             self.assertEqual(len(visits), n + i)
