@@ -69,7 +69,7 @@ def parse_post(when, text):
 
 
 def read_channel(db, now) -> dict:
-    """{дата: (час поста, {група: години})} — найновіший графік на сьогодні й далі. Канал недоступний — {}."""
+    """{дата: [(час поста, {група: години}), …]} — усі графіки на сьогодні й завтра за порядком. Канал недоступний — {}."""
     posts = {}
     for url in (PAGE, f"{PAGE}?q={urllib.parse.quote('Група 60')}"):  # пошук — бо графік міг зсунутися з першої сторінки
         try:
@@ -86,7 +86,7 @@ def read_channel(db, now) -> dict:
                 bad = (n, e)
             continue
         if res and res[0] in near:
-            out[res[0]] = (when.replace(tzinfo=None), res[1])
+            out.setdefault(res[0], []).append((when.replace(tzinfo=None), res[1]))
     if bad:
         log(f"Канал із графіками: допис №{bad[0]} не розібрано — {bad[1]}")
         try:

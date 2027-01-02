@@ -29,6 +29,7 @@ from dtek_site import fetch_site, flatten_streets, SiteRefused
 from schedule import PostTime, day_key, days_for, group_name, day_html, header_html, footer_html, today_tomorrow, status_text
 from channel import read_channel
 from yasno import read_yasno, yasno_house, yasno_houses
+from versions import choose, note_site
 from address import find_house, norm_house, similar_houses, sync_streets
 from warn import OFFER_TEXT, OFFER_KEYBOARD, warnings_for
 from banner import banner_watch
@@ -210,31 +211,38 @@ def update_time(text) -> datetime:
 
 
 def backup_schedules(db, users, now):
-    """Сайт не пускає або графіка на ньому немає: графік із Yasno чи від адміна — що новіше для кожного дня.
-    Канал — лише коли Yasno не відповідає: там відомий час допису, а не графіка, і запізнілий старий здавався б новішим.
-    Старіший за графік, який люди вже мають, його не замінює — лише доповнює дні й групи,
-    яких у людей немає. -> ({група: {дата: години}}, час під графіком) або (None, None)."""
-    manual, days = newest(manual_days(), pasted_days(db)), read_yasno()
-    other = {"з Yasno": days} if days is not None else {"із каналу": read_channel(db, now)}
-    best = newest(*other.values(), manual)
-    if not best:
+    """Сайт не пускає або графіка на ньому немає: графік із Yasno, каналу чи від адміна. Яка версія свіжа, а яка вже
+    замінена, вирішує versions.py. Дні й групи, про які джерела мовчать, — відомі. -> ({група: {дата: години}}, час під графіком)
+    або (None, None)."""
+    offers = {"yasno": {d: [x] for d, x in (read_yasno() or {}).items()}, "channel": read_channel(db, now),
+              "admin": {d: [x] for d, x in newest(manual_days(), pasted_days(db)).items()}}
+    if not any(offers.values()):
         return None, None
-    for d, (at, _) in sorted(best.items()):
-        name = next((n for n, s in other.items() if s.get(d, (None,))[0] == at), "доданий вручну")
-        log(f"Графік на {d}: {name}, {at:%d.%m %H:%M}")
     seen = max((t for t in (last_update([u]) for u in users) if t), key=update_time, default=None)
     seen_at = update_time(seen) if seen else datetime.min
-    out = known_schedules(users)
-    for d, (at, groups) in best.items():
+    out, known = known_schedules(users), {}
+    for g, days in out.items():
+        for d, hours in days.items():
+            known.setdefault(d, {})[g] = hours
+    best = choose(db, offers, known, seen_at, now.replace(tzinfo=None))
+    for d, (_, groups, _) in best.items():
         for g, hours in groups.items():
-            days = out.setdefault(g, {})
-            if at.replace(second=0) >= seen_at or d not in days:  # під графіком — час без секунд
-                days[d] = hours
-    at = max(at for at, _ in best.values()).replace(second=0)
+            out.setdefault(g, {})[d] = hours
+    if not out:
+        return None, None
+    at, src = max(((at.replace(second=0), src) for at, _, src in best.values()), default=(datetime.min, ""))
     if at <= seen_at:  # той самий час — лишаємо підпис, який люди вже бачать
         return out, seen
-    not_site = any(s.get(d, (None,))[0] == best[d][0] and best[d][0].replace(second=0) == at for s in other.values() for d in best)
-    return out, (PostTime if not_site else str)(f"{at:%d.%m.%Y %H:%M}")
+    return out, (PostTime if src in ("yasno", "channel") else str)(f"{at:%d.%m.%Y %H:%M}")
+
+
+def site_days(fact) -> dict:
+    """{дата: {група: години}} — графік усіх груп зі сторінки."""
+    out = {}
+    for g in {g for day in fact["data"].values() for g in day or {}}:
+        for d, hours in days_for(fact, g).items():
+            out.setdefault(d, {})[g] = hours
+    return out
 
 
 def last_update(users) -> str:
@@ -379,6 +387,11 @@ def main() -> int:
         raise RuntimeError("На сторінці не знайдено графік (DisconSchedule.fact)")
     backup, backup_update = (None, None) if fact.get("data") else backup_schedules(db, users, now)
     on_site = bool(fact.get("data"))  # графік саме із сайту, а не із запасного джерела
+    if on_site:
+        try:
+            note_site(db, site_days(fact), update_time(fact["update"]))
+        except Exception as e:  # потрібно лише на випадок, коли сайт знову не пустить
+            log(f"Версії графіка: не записано ({type(e).__name__})")
     no_schedule = not fact.get("data") and not backup  # сторінка справна, але графіка ДТЕК ще не виклав
     gone = bool(site.get("gone"))
     if gone and not refused:

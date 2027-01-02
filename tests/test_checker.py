@@ -19,9 +19,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "checker"))
 os.environ.update(CLOUDFLARE_API_TOKEN="x", CLOUDFLARE_ACCOUNT_ID="x", TELEGRAM_BOT_TOKEN="x", HEALTHCHECK_URL="")
-import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, line, pin, schedule, svitlo, telegram, warn, yasno  # noqa: E401,E402
+import address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, line, pin, schedule, svitlo, telegram, versions, warn, yasno  # noqa: E401,E402
 
-MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, line, pin, schedule, svitlo, telegram, warn, yasno)
+MODULES = (address, banner, broadcast, channel, check, config, d1, dtek_site, emergency, group_fix, line, pin, schedule, svitlo, telegram, versions, warn, yasno)
 
 
 def patch(name, value):
@@ -459,7 +459,7 @@ class CheckerTest(unittest.TestCase):
         d1.D1.q = counting
         self.tomorrow = ["yes"] * 24
         self.run_at(12, 30)
-        self.assertLessEqual(len(calls), 15)
+        self.assertLessEqual(len(calls), 17)
         self.assertEqual(len(self.sent), 300 + 150)  # графік на завтра всім + попередження половині
 
 
@@ -1194,7 +1194,7 @@ class NoScheduleTest(unittest.TestCase):
         run = lambda h, m: self.run_gone(DAY + timedelta(hours=h, minutes=m), check.BLOCK_GONE)
         give = lambda *a, **k: patch("fetch_yasno", lambda: self.yasno_data(*a, **k))
         off = ("ScheduleApplies", [(0, 1440)])
-        give("2026-11-17T06:00:02+00:00", off)               # 08:00 — старіший за графік із сайту
+        give("2026-11-17T06:00:02+00:00", ("ScheduleApplies", [(0, 600)]))               # 08:00 — старіший за графік із сайту
         run(10, 10)
         self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
         for bad in (broken, dict, lambda: {"33.1": {}}):     # недоступне чи незрозуміле — лишається відомий графік
@@ -1208,17 +1208,12 @@ class NoScheduleTest(unittest.TestCase):
         self.assertIn("Оновлено: 17.11.2026 12:00", self.texts(1)[0])
         run(12, 20)
         self.assertEqual(self.texts(1), [])                  # лише раз
-        # канал із пізнішим часом допису не перебиває Yasno: поки воно відповідає, канал не читаємо
-        asked = []
-        patch("fetch", lambda url: asked.append(url) or "")
-        run(12, 30)
-        self.assertEqual(asked, [])
         give("2026-11-17T11:00:00+00:00", ("EmergencyShutdowns", []))
         run(13, 10)
-        self.assertEqual((asked, self.texts(1)), ([], []))   # відповіло «екстрені» — теж без каналу, графік лишається
+        self.assertEqual(self.texts(1), [])                  # «екстрені» — відомий графік лишається
         patch("fetch_yasno", broken)
         run(13, 20)
-        self.assertTrue(asked)
+        self.assertEqual(self.texts(1), [])
         give("2026-11-17T18:00:00+00:00", off, off)
         run(20, 10)
         self.assertIn("З'явився графік на завтра", self.texts(1)[0])
@@ -1293,7 +1288,7 @@ class NoScheduleTest(unittest.TestCase):
 
         def pages(*posts):
             patch("fetch", lambda url: "".join(posts))
-        stale = post(1, DAY + timedelta(hours=8), DAY, "00:00-24:00")
+        stale = post(1, DAY + timedelta(hours=8), DAY, "00:00-20:00")
         pages(stale)                                         # старіший за графік із сайту
         run(10, 10)
         self.assertEqual((self.texts(1), self.row(1)["last_days"]), ([], before))
@@ -1324,6 +1319,85 @@ class NoScheduleTest(unittest.TestCase):
         patch("fetch_site", full)
         self.run_at(22, 10)
         self.assertIn("Оновлено ДТЕК: 17.11.2026 10:00", self.row(1)["last_text"])
+
+    def test_versions_no_mixups(self):
+        """Yasno й канал разом: замінений графік назад не повертається, хоч би хто й коли його показав."""
+        db, d = check.D1(), DAY.date().isoformat()
+        A, A2, B, C = ({f"GPV{g}.1": [x] * 24 for g in range(1, 61)} for x in ("yes", "no", "first", "second"))
+        t = lambda h, m: DAY.replace(tzinfo=None) + timedelta(hours=h, minutes=m)
+
+        def play(*looks, known=None, seen=datetime.min):
+            """looks = [(котра година, Yasno, [дописи каналу], від адміна)] -> що показує бот після кожного погляду"""
+            self.con.execute("DELETE FROM meta WHERE key = 'versions'")
+            FrozenDT.NOW, out = DAY + timedelta(hours=12), []
+            for now, y, posts, *adm in looks:
+                best = versions.choose(db, {"yasno": {d: [y]} if y else {}, "channel": {d: posts} if posts else {},
+                                            "admin": {d: adm} if adm else {}}, {d: known} if known else {}, seen, now)
+                out.append(best[d][1] if d in best else None)
+            return out
+        y0, c1, c2 = (t(9, 45), A), (t(11, 42), A2), (t(12, 10), B)
+        # 02.01.2027: канал випередив Yasno двічі; Yasno наздоганяє через проміжну версію
+        self.assertEqual(play((t(9, 50), y0, []), (t(11, 50), y0, [c1]), (t(12, 20), y0, [c1, c2]), (t(12, 30), (t(12, 25), A2), [c1, c2]),
+                              (t(12, 50), (t(12, 45), B), [c1, c2]), (t(13, 0), (t(12, 55), C), [c1, c2])),
+                         [A, A2, B, B, B, C])
+        # обидва дописи побачили разом — проміжний теж запам'ятали
+        self.assertEqual(play((t(9, 50), y0, []), (t(12, 20), y0, [c1, c2]), (t(12, 30), (t(12, 25), A2), [c1, c2])), [A, B, B])
+        # 31.12.2026: канал проспав зміну, а потім виклав замінений графік
+        self.assertEqual(play((t(7, 0), (t(6, 0), A), [(t(5, 0), A)]), (t(8, 10), (t(8, 0), B), [(t(5, 0), A)]),
+                              (t(9, 0), (t(8, 0), B), [(t(5, 0), A), (t(8, 55), A)])), [A, B, B])
+        # той самий графік у каналі пізніше — версія не змінюється, час під графіком теж
+        play((t(9, 50), y0, []), (t(10, 0), y0, [(t(9, 58), A)]))
+        self.assertEqual(versions.load(db)[d]["at"], t(9, 45).isoformat())
+        # незнайомий допис одразу після Yasno: 15 хв чекаємо, чи не проміжний
+        late = (t(9, 48), C)
+        self.assertEqual(play((t(9, 50), y0, [late]), (t(10, 10), y0, [late])), [A, C])
+        self.assertEqual(play((t(9, 50), y0, [late]), (t(10, 10), y0, [late, (t(9, 55), A)])), [A, A])
+        # ДТЕК справді повернув попередній графік: його показало джерело, яке мало поточний
+        self.assertEqual(play((t(9, 50), y0, []), (t(10, 50), (t(10, 45), B), []), (t(11, 20), (t(11, 15), A), [])), [A, B, A])
+        self.assertEqual(play((t(9, 50), y0, []), (t(12, 20), y0, [c2]), (t(13, 0), y0, [c2, (t(12, 55), A)])), [A, B, A])
+        # адмін підтвердив сам — беремо, якщо новіше
+        self.assertEqual(play((t(9, 50), y0, []), (t(12, 20), y0, [c2]), (t(13, 0), y0, [c2], (t(12, 55), A))), [A, B, A])
+        # джерело з поточною версією замовкло — стару не підставляємо, у людей лишається відома
+        self.assertEqual(play((t(9, 50), y0, []), (t(12, 20), y0, [c2]), (t(12, 30), y0, [])), [A, B, None])
+        # перший запуск: поточна версія — та, що вже в людей, навіть якщо в каналі її час раніший за підпис
+        self.assertEqual(play((t(12, 20), y0, [c1, c2]), known={"GPV33.1": ["first"] * 24}, seen=t(12, 15)), [B])
+        self.assertEqual(play((t(12, 20), y0, []), known={"GPV33.1": ["first"] * 24}, seen=t(12, 15)), [None])
+        # зіпсований запис не ламає перевірку
+        self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('versions', '[1')")
+        self.assertEqual(versions.load(db), {})
+
+    def test_channel_ahead_of_yasno(self):
+        """Увесь шлях: Yasno відстає, канал виклав зміну — люди її отримують один раз, старе назад не приходить."""
+        def refuse(streets, pending=(), known_empty=False):
+            raise dtek_site.SiteRefused("сайт ДТЕК не пустив (HTTP 403)")
+
+        def post(n, at, g33):
+            rows = "<br/>".join(f"Група {g}: {g33 if g == 33 else 'відключень немає'}" for g in range(1, 61))
+            return (f'<div data-post="esvitlo_kyiv_ua/{n}"><div class="x js-message_text" dir="auto">💡Оновлений графік'
+                    f'<br/>{DAY:%d.%m.%Y}<br/>{rows}</div><time datetime="{at.isoformat()}"></time></div>')
+        old = check.MANUAL_FACT
+        self.addCleanup(lambda: setattr(check, "MANUAL_FACT", old))
+        check.MANUAL_FACT = Path("/nonexistent.json")
+        self.add(1)
+        self.run_at(10, 5)
+        patch("fetch_site", refuse)
+        run = lambda h, m: self.run_gone(DAY + timedelta(hours=h, minutes=m), check.BLOCK_GONE)
+        give = lambda at, a, b: patch("fetch_yasno", lambda: self.yasno_data(at, ("ScheduleApplies", [(a, b)])))
+        give("2026-11-17T09:00:00+00:00", 720, 900)          # 11:00
+        run(11, 10)
+        self.assertIn("🔴 12:00–15:00", self.texts(1)[0])
+        posts = [post(1, DAY + timedelta(hours=12, minutes=10), "14:00-18:00")]
+        patch("fetch", lambda url: "".join(posts))
+        run(12, 20)
+        self.assertIn("🔴 14:00–18:00", self.texts(1)[0])
+        self.assertIn("Оновлено: 17.11.2026 12:10", self.texts(1)[0])
+        give("2026-11-17T10:25:00+00:00", 720, 900)          # час новий, а графік старий
+        run(12, 30)
+        self.assertEqual(self.texts(1), [])
+        give("2026-11-17T10:45:00+00:00", 840, 1080)         # Yasno наздогнало
+        run(12, 50)
+        self.assertEqual(self.texts(1), [])
+        self.assertIn("Оновлено: 17.11.2026 12:10", self.row(1)["last_text"])
 
     def test_channel_hours(self):
         h = channel.hours_of("00:00-00:30, 02:00–09:00, 23:30-24:00")
