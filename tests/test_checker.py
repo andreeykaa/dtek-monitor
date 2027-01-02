@@ -1366,6 +1366,31 @@ class NoScheduleTest(unittest.TestCase):
         self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('versions', '[1')")
         self.assertEqual(versions.load(db), {})
 
+    def test_split_sources_tell_admin(self):
+        """Yasno й канал понад годину розходяться — адміну один раз на розбіжність."""
+        admin = config.ADMIN_ID
+        self.addCleanup(patch, "ADMIN_ID", admin)
+        patch("ADMIN_ID", "42")
+        FrozenDT.NOW = DAY + timedelta(hours=12)
+        db, d = check.D1(), DAY.date().isoformat()
+        A, B, C = ({f"GPV{g}.1": [x] * 24 for g in range(1, 61)} for x in ("yes", "no", "first"))
+        t = lambda h, m: DAY.replace(tzinfo=None) + timedelta(hours=h, minutes=m)
+
+        def look(now, y, *posts):
+            self.sent.clear()
+            versions.choose(db, {"yasno": {d: [y]} if y else {}, "channel": {d: list(posts)}, "admin": {}}, {}, datetime.min, now)
+            return self.texts("42")
+        y, a, b = (t(9, 45), A), (t(9, 50), A), (t(12, 10), B)
+        self.assertEqual([look(t(11, 0), y, a), look(t(12, 20), y, a, b), look(t(13, 10), y, a, b), look(t(13, 21), None, a, b)], [[]] * 4)
+        self.assertEqual(look(t(13, 30), y, a, b), ["⚠️ Yasno й канал понад годину показують різні графіки на сьогодні. "
+                                                    "У людей — графік із каналу, 12:10. Звірте із сайтом ДТЕК."])
+        self.assertEqual(look(t(15, 0), y, a, b), [])                        # лише раз
+        c = (t(15, 5), C)                                                    # нова розбіжність — новий відлік
+        self.assertEqual([look(t(15, 10), c, a, b), look(t(16, 0), c, a, b)], [[], []])
+        self.assertIn("У людей — графік із Yasno, 15:05.", look(t(16, 10), c, a, b)[0])
+        self.assertEqual(look(t(16, 20), c, a, b, (t(16, 15), C)), [])       # зійшлися
+        self.assertNotIn("split", versions.load(db)[d])
+
     def test_channel_ahead_of_yasno(self):
         """Увесь шлях: Yasno відстає, канал виклав зміну — люди її отримують один раз, старе назад не приходить."""
         def refuse(streets, pending=(), known_empty=False):

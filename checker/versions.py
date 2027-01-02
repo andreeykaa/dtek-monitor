@@ -7,12 +7,14 @@ import hashlib
 import json
 from datetime import datetime, timedelta
 
-from config import log
+from config import ADMIN_ID, log
 from schedule import today_tomorrow
+from telegram import tg_send
 
 NAMES = {"yasno": "з Yasno", "channel": "із каналу", "admin": "доданий вручну", "site": "із сайту"}
 # Канал виклав незнайомий графік невдовзі після іншого джерела: можливо, проміжний, і за ним буде свіжіший допис
 HOLD = timedelta(minutes=15)
+SPLIT = timedelta(hours=1)  # Yasno й канал розходяться довше — пишемо адміну
 
 
 def mark(groups) -> str:
@@ -88,22 +90,56 @@ def start(known, seen_at, offers) -> dict:
     return v
 
 
+def split_text(v, day, now) -> str:
+    at = moment(v["at"])
+    when = f"{at:%H:%M}" if at.date() == now.date() else f"{at:%d.%m, %H:%M}"
+    name = {"yasno": "графік із Yasno", "channel": "графік із каналу", "admin": "графік, доданий вручну"}.get(v["src"], "попередній графік")
+    return (f"⚠️ Yasno й канал понад годину показують різні графіки на {day}. "
+            f"У людей — {name}, {when}. Звірте із сайтом ДТЕК.")
+
+
+def split_watch(v, posts, day, now):
+    """Yasno й канал розходяться (split = {pair, since, told}) -> текст для адміна, один раз на розбіжність, або None.
+    Одне з джерел мовчить — не порівнюємо, але відлік не скидаємо."""
+    if not (posts.get("yasno") and posts.get("channel")):
+        return None
+    pair = [mark(posts[s][-1][1]) for s in ("yasno", "channel")]
+    if pair[0] == pair[1]:
+        v.pop("split", None)
+        return None
+    if v.get("split", {}).get("pair") != pair:
+        v["split"] = {"pair": pair, "since": now.isoformat(timespec="seconds"), "told": False}
+    s = v["split"]
+    if s["told"] or now - moment(s["since"]) < SPLIT:
+        return None
+    s["told"] = True
+    return split_text(v, day, now)
+
+
 def choose(db, offers, known, seen_at, now) -> dict:
     """offers = {джерело: {дата: [(час, {група: години}), …]}}, known = {дата: {група: години}} — те, що вже є в людей.
     -> {дата: (час, {група: години}, джерело)}; поточної версії джерела зараз не показують — дня немає, у людей лишається відома."""
-    state, out = load(db), {}
+    state, out, tell, names = load(db), {}, [], dict(today_tomorrow())
     before = json.loads(json.dumps(state))
     for d in sorted({d for days in offers.values() for d in days}):
         posts = {src: days[d] for src, days in offers.items() if days.get(d)}
         v = state.get(d) or start(known.get(d), seen_at, posts)
         notes = step(v, [(at, src, mark(groups)) for src, p in posts.items() for at, groups in p], now)
         state[d] = v
+        tell.append(split_watch(v, posts, names.get(d, d), now))
         groups = next((g for p in posts.values() for _, g in reversed(p) if mark(g) == v["h"]), None)
         if groups:
             out[d] = (moment(v["at"]), groups, v["src"])
         log(f"Графік на {d}: " + (f"{NAMES[v['src']]}, {moment(v['at']):%d.%m %H:%M}" if groups else "лишається відомий")
             + "".join(f"; {n}" for n in notes))
     save(db, state, before)
+    for text in filter(None, tell):
+        log("Yasno й канал понад годину показують різні графіки — пишемо адміну")
+        try:
+            if ADMIN_ID:
+                tg_send(ADMIN_ID, text)
+        except Exception as e:
+            log(f"Версії графіка: адміна не повідомлено ({type(e).__name__})")
     return out
 
 
